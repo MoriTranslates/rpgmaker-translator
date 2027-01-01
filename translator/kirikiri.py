@@ -551,8 +551,8 @@ class KirikiriParser:
             return False
 
         # TyranoScript also uses .ks + 【】 — its tyrano/ runtime folder wins
-        if (os.path.isdir(os.path.join(path, "tyrano")) or
-                os.path.isdir(os.path.join(path, "extracted", "tyrano"))):
+        if any(os.path.isdir(os.path.join(path, *sub, "tyrano"))
+               for sub in ((), ("extracted",), ("resources", "app"))):
             return False
 
         # Check for startup.tjs (definitive Kirikiri marker)

@@ -9,6 +9,13 @@ The release workflow publishes the section whose heading matches the pushed tag
 
 ## [Unreleased]
 
+### Added
+- TyranoScript games packed with Electron (`resources/app.asar`) can be opened. The app offers to unpack the archive into `resources/app`, checks every file against the archive's checksums, and keeps the original as `app.asar.bak`. To undo it, delete the `app` folder and rename `app.asar.bak` back to `app.asar`.
+
+### Fixed
+- TyranoScript: dialogue lines that start with `[wait]`, `[delay]`, `[resetdelay]` or `[er]` were skipped and stayed in Japanese. These tags are now also protected inside a line, like `[r]` and `[p]`.
+- TyranoScript: system messages (such as "return to title?") are now found in newer games, whose `tyrano/lang.js` writes its keys without quotes.
+
 ## [1.3.0] - 2026-11-26
 
 ### Changed

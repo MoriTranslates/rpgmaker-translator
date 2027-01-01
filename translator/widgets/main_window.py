@@ -25,7 +25,7 @@ from PyQt6.QtGui import QAction, QPalette, QColor, QKeySequence, QShortcut
 
 from ..version import __version__
 from ..resource_paths import app_dir
-from .. import api_keys, game_io
+from .. import api_keys, asar, game_io
 from ..game_io import PartialExportError
 from ..utils import create_junction, open_with_default_app
 from ..ai_client import (
@@ -1008,10 +1008,56 @@ class MainWindow(QMainWindow):
             return
         self._open_project_path(path)
 
+    def _unpack_electron_game(self, path: str) -> bool:
+        """Offer to unpack resources/app.asar; True when the game is ready."""
+        reply = QMessageBox.question(
+            self, "Unpack TyranoScript Game?",
+            "This game's files are packed in resources/app.asar.\n\n"
+            "Unpack them so the game can be translated? This needs about as "
+            "much free disk space as the archive. The original is kept as "
+            "app.asar.bak. Close the game first if it's running.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return False
+        progress = QProgressDialog(
+            "Unpacking game data...", "Cancel", 0, 1000, self)
+        progress.setWindowTitle("Unpacking")
+        progress.setWindowModality(Qt.WindowModality.WindowModal)
+        progress.setMinimumDuration(0)
+        progress.setAutoReset(False)
+        progress.setValue(0)
+
+        def on_progress(done: int, total: int) -> bool:
+            progress.setValue(done * 1000 // max(total, 1))
+            QApplication.processEvents()
+            return not progress.wasCanceled()
+
+        try:
+            count = asar.unpack_app(path, on_progress)
+        except asar.AsarCancelled:
+            self.statusbar.showMessage("Unpacking cancelled", 5000)
+            return False
+        except OSError as exc:
+            progress.close()
+            QMessageBox.warning(self, "Unpacking Failed", str(exc))
+            return False
+        finally:
+            progress.close()
+            progress.deleteLater()
+        self.statusbar.showMessage(f"Unpacked {count} files", 5000)
+        return True
+
     def _open_project_path(self, path: str):
         """Open a game folder (after the idle check): resume or parse fresh."""
         # Save the outgoing project before anything replaces it
         self._autosave()
+
+        # Before the resume prompt: while app.asar is there the game
+        # ignores the unpacked files we translate
+        if (TyranoScriptParser.find_asar(path)
+                and not self._unpack_electron_game(path)):
+            return
 
         # Check for existing save state in project folder
         default_save = os.path.join(path, "_translation_state.json")

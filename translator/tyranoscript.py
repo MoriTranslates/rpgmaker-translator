@@ -12,12 +12,15 @@ Handles:
 """
 
 import json
+import logging
 import os
 import re
 from pathlib import Path
 
-from . import JAPANESE_RE, game_io
+from . import JAPANESE_RE, TYRANO_CODE_RE, asar, game_io
 from .project_model import TranslationEntry
+
+log = logging.getLogger(__name__)
 
 # Inline tags that appear WITHIN dialogue text — must be preserved
 # [r] [rr] [l] [p] [emb exp="..."] [heart] [ruby text="..."] [graph ...]
@@ -28,6 +31,14 @@ _INLINE_TAG_RE = re.compile(
 
 # Full-line command tags — skip these lines entirely
 _COMMAND_LINE_RE = re.compile(r'^\s*[\[@]')
+
+# Timing/erase tags that can open a dialogue line: [delay speed=100]text
+_TEXT_LEAD_RE = re.compile(
+    r'\[(?:wait\s[^\]]*|delay\s[^\]]*|resetdelay|er)\]', re.IGNORECASE)
+
+# lang.js entry: "key": "value" or key: "value"
+_LANG_ENTRY_RE = re.compile(
+    r'(?:"(\w+)"|(?<![\w"])([A-Za-z_]\w*))\s*:\s*"([^"]+)"')
 
 # Speaker tag: #name, #name:face or # (clear)
 _SPEAKER_RE = re.compile(r'^#([^:\s]*)(?::\S+)?$')
@@ -55,6 +66,14 @@ _EVAL_ASSIGN_RE = re.compile(
 
 # Config.tjs System.title line
 _CONFIG_TITLE_RE = re.compile(r'^;System\.title=(.+)$', re.MULTILINE)
+
+
+def _game_roots(project_dir: str) -> list[str]:
+    """Folders that can hold the game's data/ and tyrano/ folders: the
+    project itself, an unpacked NW.js exe, an unpacked Electron app.asar."""
+    return [project_dir,
+            os.path.join(project_dir, "extracted"),
+            os.path.join(project_dir, "resources", "app")]
 
 
 def _split_ks_lines(text: str, keepends: bool = False) -> list[str]:
@@ -313,7 +332,7 @@ class TyranoScriptParser:
     def _system_files(self, project_dir: str) -> list:
         """(key, live, .bak) for lang.js and Config.tjs where they exist."""
         out = []
-        for sub in (project_dir, os.path.join(project_dir, "extracted")):
+        for sub in _game_roots(project_dir):
             lang = os.path.join(sub, "tyrano", "lang.js")
             if os.path.isfile(lang):
                 out.append(("_system/lang.js", lang, lang + ".bak"))
@@ -347,8 +366,8 @@ class TyranoScriptParser:
         import shutil
 
         # Find the others/ dir where fonts live
-        for sub in ["data/others", "extracted/data/others"]:
-            others_dir = os.path.join(project_dir, sub)
+        for base in _game_roots(project_dir):
+            others_dir = os.path.join(base, "data", "others")
             if os.path.isdir(others_dir):
                 break
         else:
@@ -362,8 +381,8 @@ class TyranoScriptParser:
 
         # Find font names referenced in font.css
         font_css = None
-        for sub in ["tyrano/font.css", "extracted/tyrano/font.css"]:
-            candidate = os.path.join(project_dir, sub)
+        for base in _game_roots(project_dir):
+            candidate = os.path.join(base, "tyrano", "font.css")
             if os.path.isfile(candidate):
                 font_css = candidate
                 break
@@ -416,7 +435,7 @@ class TyranoScriptParser:
         game_io.restore_tree(original_dir, scenario_dir)
 
         bak_files = []
-        for base in (project_dir, os.path.join(project_dir, "extracted")):
+        for base in _game_roots(project_dir):
             bak_files.append(os.path.join(base, "tyrano", "lang.js.bak"))
             bak_files.append(
                 os.path.join(base, "data", "system", "Config.tjs.bak"))
@@ -434,17 +453,32 @@ class TyranoScriptParser:
     @staticmethod
     def is_tyranoscript_project(path: str) -> bool:
         """Check if a folder looks like a TyranoScript game."""
-        scenario = os.path.join(path, "data", "scenario")
-        if game_io.interrupted_swap(scenario):
-            # Restore Originals killed mid-swap (read-only check)
-            scenario += ".rmt-old"
-        if os.path.isdir(scenario):
-            return any(f.endswith(".ks") for f in os.listdir(scenario))
-        # Some games use extracted/ subfolder
-        extracted = os.path.join(path, "extracted", "data", "scenario")
-        if os.path.isdir(extracted):
-            return any(f.endswith(".ks") for f in os.listdir(extracted))
+        for base in _game_roots(path):
+            scenario = os.path.join(base, "data", "scenario")
+            if game_io.interrupted_swap(scenario):
+                # Restore Originals killed mid-swap (read-only check)
+                scenario += ".rmt-old"
+            if os.path.isdir(scenario):
+                return any(f.endswith(".ks") for f in os.listdir(scenario))
         return False
+
+    @staticmethod
+    def find_asar(path: str) -> str | None:
+        """Path of an Electron resources/app.asar holding a Tyrano game."""
+        archive = asar.app_paths(path)[0]
+        if not os.path.isfile(archive):
+            return None
+        try:
+            files = asar.read_index(archive).files
+        except OSError as exc:
+            # Unreadable = not known to be a Tyrano game; the normal
+            # "unrecognised folder" handling then applies
+            log.warning("Can't read %s: %s", archive, exc)
+            return None
+        if any(f.path.startswith("data/scenario/") and f.path.endswith(".ks")
+               for f in files):
+            return archive
+        return None
 
     @staticmethod
     def find_nwjs_exe(path: str) -> str | None:
@@ -501,10 +535,8 @@ class TyranoScriptParser:
 
     def _find_scenario_dir(self, project_dir: str) -> str | None:
         """Find the data/scenario/ directory."""
-        candidates = [
-            os.path.join(project_dir, "data", "scenario"),
-            os.path.join(project_dir, "extracted", "data", "scenario"),
-        ]
+        candidates = [os.path.join(base, "data", "scenario")
+                      for base in _game_roots(project_dir)]
         # A Restore Originals killed mid-swap: put the folder back first
         for c in candidates:
             game_io.recover_interrupted_restore(c)
@@ -683,6 +715,13 @@ class TyranoScriptParser:
                     if not JAPANESE_RE.search(temp):
                         continue
                     stripped = temp  # only the translatable text
+                elif _TEXT_LEAD_RE.match(stripped):
+                    # [delay speed=100]text[p]: kept whole, the tags travel
+                    # as placeholders.  A line that also holds a tag we
+                    # don't protect is left alone.
+                    bare = TYRANO_CODE_RE.sub("", stripped)
+                    if "[" in bare or not JAPANESE_RE.search(bare):
+                        continue
                 else:
                     continue
 
@@ -753,7 +792,7 @@ class TyranoScriptParser:
             return 0
         changed = [0]
 
-        for sub in [project_dir, os.path.join(project_dir, "extracted")]:
+        for sub in _game_roots(project_dir):
             lang_path = os.path.join(sub, "tyrano", "lang.js")
             if not os.path.isfile(lang_path):
                 continue
@@ -776,7 +815,8 @@ class TyranoScriptParser:
                         return m.group(0)       # game's text changed: keep
                     return m.group(1) + lit
                 text = re.sub(
-                    rf'("{re.escape(key)}"\s*:\s*)"([^"]*)"', _put, text)
+                    rf'((?:"{re.escape(key)}"|(?<![\w"]){re.escape(key)})'
+                    r'\s*:\s*)"([^"]*)"', _put, text)
             game_io.atomic_write_text(lang_path, text)
             break
         return changed[0]
@@ -834,7 +874,7 @@ class TyranoScriptParser:
     def _extract_lang_js(self, game_root: str) -> list[TranslationEntry]:
         """Extract translatable strings from tyrano/lang.js."""
         entries = []
-        for sub in [game_root, os.path.join(game_root, "extracted")]:
+        for sub in _game_roots(game_root):
             lang_path = os.path.join(sub, "tyrano", "lang.js")
             if not os.path.isfile(lang_path):
                 continue
@@ -844,8 +884,8 @@ class TyranoScriptParser:
                 continue
             # Parse the word:{} section — key:"value" pairs
             # Match "key":"value" patterns where value contains Japanese
-            for m in re.finditer(r'"(\w+)"\s*:\s*"([^"]+)"', text):
-                key, value = m.group(1), m.group(2)
+            for m in _LANG_ENTRY_RE.finditer(text):
+                key, value = m.group(1) or m.group(2), m.group(3)
                 if JAPANESE_RE.search(value):
                     entries.append(TranslationEntry(
                         id=f"_system/lang.js/{key}",
@@ -984,8 +1024,7 @@ class TyranoScriptParser:
                     pass
 
         # Fallback to package.json
-        for sub in ["", "extracted"]:
-            base = os.path.join(project_dir, sub) if sub else project_dir
+        for base in _game_roots(project_dir):
             pkg = os.path.join(base, "package.json")
             if os.path.isfile(pkg):
                 try:

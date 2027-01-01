@@ -341,7 +341,7 @@ All engines auto-detect when you open a game folder — no manual configuration 
 
 > **Ren'Py** — Parses `.rpy` script files for dialogue, narration, choices, and character definitions. Preserves `{i}`, `{b}`, `{color=...}` inline tags. Language-agnostic prompt (works for any source language, not just Japanese). Backup to `game_original/`, idempotent re-export.
 
-> **TyranoScript** — Auto-extraction from NW.js executables, `[r]`/`[p]`/`[emb]` tag preservation via `«CODE»` placeholders, self-calibrating word wrap from original JP line lengths, VN-specific LLM prompt, and a dedicated post-processor for tag leak cleanup.
+> **TyranoScript** — Auto-extraction from NW.js executables and Electron `app.asar` archives, `[r]`/`[p]`/`[emb]` tag preservation via `«CODE»` placeholders, self-calibrating word wrap from original JP line lengths, VN-specific LLM prompt, and a dedicated post-processor for tag leak cleanup.
 
 > **SRPG Studio** — Decrypts and parses `data.dts` (AES-128-CBC encrypted, zlib-compressed XML). Translates all text content and exports directly back to the encrypted format.
 

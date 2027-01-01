@@ -16,13 +16,17 @@ CONTROL_CODE_RE = re.compile(
 
 # Regex matching TyranoScript inline tags that appear within dialogue.
 # [r] [rr] [l] [p] [heart] [emb exp="..."] [ruby text="..."] [graph ...]
-# [font ...] [resetfont] — must be extracted as placeholders before LLM.
+# [font ...] [resetfont] [wait ...] [delay ...] [resetdelay] [er] — must be
+# extracted as placeholders before LLM.
 TYRANO_CODE_RE = re.compile(
     r'\[(?:r|rr|l|p|heart'
     r'|emb\s[^\]]*'
     r'|ruby\s[^\]]*'
     r'|graph\s[^\]]*'
     r'|font\s[^\]]*'
+    r'|wait\s[^\]]*'
+    r'|delay\s[^\]]*'
+    r'|resetdelay|er'
     r'|resetfont)\]',
     re.IGNORECASE,
 )
