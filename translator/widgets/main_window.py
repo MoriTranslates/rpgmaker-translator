@@ -727,7 +727,7 @@ class MainWindow(QMainWindow):
             "Scan Translated Game\u2026", self)
         self.scan_glossary_action.setToolTip(
             "Open a translated game folder and harvest JP\u2192EN pairs "
-            "to add to your general glossary"
+            "to add to this project's glossary"
         )
         self.scan_glossary_action.triggered.connect(
             self._scan_game_for_glossary)
@@ -738,7 +738,7 @@ class MainWindow(QMainWindow):
             "Build from Translations\u2026", self)
         self.scan_project_glossary_action.setToolTip(
             "Scan this project's translations for terms to add "
-            "to your general glossary"
+            "to this project's glossary"
         )
         self.scan_project_glossary_action.triggered.connect(
             self._scan_project_for_glossary)
@@ -2445,9 +2445,11 @@ class MainWindow(QMainWindow):
     def _translate_speaker_names(self, names):
         """Give these speakers an English name, so nobody has to pick a
         gender for a name they can't read. Failures leave the Japanese."""
-        entries = {e.original: e.translation for e in self.project.entries
-                   if e.field in ("speaker_name", "jname") and e.translation
-                   and e.status in ("translated", "reviewed")}
+        named = [e for e in self.project.entries
+                 if e.field in ("speaker_name", "jname", "name", "nickname")
+                 and e.translation and e.status in ("translated", "reviewed")]
+        named.sort(key=lambda e: e.status == "reviewed")    # reviewed wins
+        entries = {e.original: e.translation for e in named}
         found, todo = {}, []
         for name in names:
             if name in self.client.glossary or not JAPANESE_RE.search(name):
@@ -3365,8 +3367,8 @@ class MainWindow(QMainWindow):
             )
             if not is_db_field and not is_map_name:
                 continue
-            # Skip if already in general glossary
-            if jp_text in self._general_glossary:
+            # Skip if either glossary already has it
+            if self._glossary_has(jp_text):
                 continue
             # Deduplicate
             if jp_text in seen:
@@ -3374,11 +3376,25 @@ class MainWindow(QMainWindow):
             seen.add(jp_text)
             candidates.append((jp_text, en_text))
 
+        self._offer_scanned_terms(candidates)
+
+    def _glossary_has(self, jp: str) -> bool:
+        """True if the general or the project glossary already maps jp."""
+        return jp in self._general_glossary or jp in self.project.glossary
+
+    def _offer_scanned_terms(self, candidates: list[tuple[str, str]]):
+        """Let the user pick scanned terms and add them to the PROJECT glossary.
+
+        Scanned terms are database and map names (characters, items, places)
+        of one game.  They go to the project glossary, never the general
+        one: the general glossary applies to every game, and names leaking
+        into it forced one game's terms onto all the others.
+        """
         if not candidates:
             QMessageBox.information(
                 self, "No New Terms",
                 "No new glossary candidates found.\n"
-                "All matching terms are already in your general glossary."
+                "All matching terms are already in a glossary."
             )
             return
 
@@ -3392,16 +3408,15 @@ class MainWindow(QMainWindow):
         if not selected:
             return
 
-        # Add to general glossary
         for jp, en in selected:
-            self._general_glossary[jp] = en
+            self.project.glossary[jp] = en
 
         self._rebuild_glossary()
-        self._save_settings()
+        self._autosave()
 
         QMessageBox.information(
             self, "Glossary Updated",
-            f"Added {len(selected)} terms to your general glossary."
+            f"Added {len(selected)} terms to this project's glossary."
         )
 
     def _scan_project_for_glossary(self):
@@ -3433,41 +3448,14 @@ class MainWindow(QMainWindow):
             )
             if not is_db_field and not is_map_name:
                 continue
-            if jp in self._general_glossary:
+            if self._glossary_has(jp):
                 continue
             if jp in seen:
                 continue
             seen.add(jp)
             candidates.append((jp, en))
 
-        if not candidates:
-            QMessageBox.information(
-                self, "No New Terms",
-                "No new glossary candidates found.\n"
-                "All qualifying terms are already in your general glossary."
-            )
-            return
-
-        from .glossary_scan_dialog import GlossaryScanDialog
-
-        dlg = GlossaryScanDialog(candidates, parent=self)
-        if dlg.exec() != QDialog.DialogCode.Accepted:
-            return
-
-        selected = dlg.selected_pairs()
-        if not selected:
-            return
-
-        for jp, en in selected:
-            self._general_glossary[jp] = en
-
-        self._rebuild_glossary()
-        self._save_settings()
-
-        QMessageBox.information(
-            self, "Glossary Updated",
-            f"Added {len(selected)} terms to your general glossary."
-        )
+        self._offer_scanned_terms(candidates)
 
     def _stop_translation(self):
         """Cancel the running batch translation."""
@@ -4067,18 +4055,24 @@ class MainWindow(QMainWindow):
                         and sp not in self.client.glossary]
             if frequent and self.client.is_available():
                 self._translate_speaker_names(frequent)
+        step_names = self._name_step_names()
         dlg = SpeakerGenderDialog(
             self.project.entries, existing=self.project.speaker_genders,
             actor_names=self.client.actor_names,
             actor_genders=self.client.actor_genders,
             glossary=self.client.glossary,
             narrators=self._current_narrator_names(), parent=self,
-            names=self._name_step_names(), guess=before_batch)
+            names=step_names, guess=before_batch)
         if not dlg.exec():
             return
+        # Names of the names step are shown as their entry has them, so they
+        # win over an older glossary term.  Other rows show the glossary and
+        # must not replace an entry the user corrected in the table.
         for e in store_names(self.project,
                              dlg.get_names(changed_only=not before_batch),
-                             status="reviewed"):
+                             status="reviewed",
+                             edited={*dlg.get_names(changed_only=True),
+                                     *step_names}):
             self.trans_table.update_entry(e.id, e.translation, emit=False)
         self._rebuild_glossary()
         # Keep choices for speakers not in the list (renamed contexts etc.);
@@ -5072,7 +5066,10 @@ class MainWindow(QMainWindow):
             and e.field in (self.handler.auto_glossary_fields.get(e.file) or ())
             and e.status in ("translated", "reviewed")
         )
-        if db_glossary_count == 0:
+        # A game whose speakers are all defined by ID has no names to translate
+        no_names = self.handler.db_is_names and not any(
+            e.file in self.handler.db_files for e in self.project.entries)
+        if db_glossary_count == 0 and not no_names:
             reply = QMessageBox.warning(
                 self, "No Names Translated",
                 ("No character names have been "
@@ -5873,6 +5870,37 @@ class MainWindow(QMainWindow):
 
     # ── Apply Glossary ─────────────────────────────────────────────
 
+    @staticmethod
+    def _carry_case(matched: str, new: str) -> str:
+        """Give the glossary term the capitalisation of the text it replaces.
+
+        A lowercase glossary value ("hero") replacing a capitalised word at a
+        sentence start or in a title ("Brave came") becomes "Hero came".
+        All caps is not carried over: old renderings are matched exactly, so
+        an all-caps one is an abbreviation ("MP").  A capitalised glossary
+        value is never lowered, so proper nouns keep their capitals.
+        """
+        if new and matched and matched[0].isupper() and new[0].islower():
+            return new[0].upper() + new[1:]
+        return new
+
+    @staticmethod
+    def _has_term(text: str, term: str) -> bool:
+        """True if a translation uses a glossary term.
+
+        The term must start a word ("Ai" is not in "said") but may have an
+        ending ("potions").  Chinese, Korean and other scripts without clear
+        word starts match anywhere.  Capitals only matter when the term has
+        them: "magic" accepts "Magic", "Kamiki" doesn't accept "kamiki".
+        """
+        def spaced(ch):     # Latin, Greek and Cyrillic come before 0x590
+            return ch.isalpha() and ord(ch) < 0x590
+        flags = re.IGNORECASE if term == term.lower() else 0
+        return any(
+            not (term and m.start() and spaced(term[0])
+                 and spaced(text[m.start() - 1]))
+            for m in re.finditer(re.escape(term), text, flags))
+
     @_undoable("Apply Glossary")
     def _apply_glossary(self):
         """Find translated entries with glossary mismatches and fix via replacement.
@@ -5898,7 +5926,10 @@ class MainWindow(QMainWindow):
             if jp in self.client.glossary:
                 en = entry.translation.strip()
                 expected = self.client.glossary[jp]
-                if en and en != expected:
+                # For a lowercase term, other capitals are still the same
+                # term (a title-cased name field, a sentence start) — not
+                # an old translation to replace.
+                if en and en != expected and en.lower() != expected:
                     old_translations.setdefault(jp, set()).add(en)
 
         # Build list of mismatches: (entry, jp_term, expected_en)
@@ -5910,7 +5941,8 @@ class MainWindow(QMainWindow):
             if not entry.translation:
                 continue
             for jp_term, en_term in self.client.glossary.items():
-                if jp_term in entry.original and en_term not in entry.translation:
+                if (jp_term in entry.original
+                        and not self._has_term(entry.translation, en_term)):
                     mismatches.append((entry, jp_term, en_term))
 
         if not mismatches:
@@ -5996,7 +6028,9 @@ class MainWindow(QMainWindow):
                 for old_en, new_en in pairs:
                     pattern = r'(?<!\w)' + re.escape(old_en) + r'(?!\w)'
                     entry.translation = re.sub(
-                        pattern, lambda _m, n=new_en: n, entry.translation)
+                        pattern,
+                        lambda m, n=new_en: self._carry_case(m.group(0), n),
+                        entry.translation)
                 if entry.translation != original_translation:
                     fixed += 1
             self.trans_table.refresh()
@@ -6007,7 +6041,8 @@ class MainWindow(QMainWindow):
                 if entry.id not in mismatch_ids:
                     continue
                 for jp_term, en_term in self.client.glossary.items():
-                    if jp_term in entry.original and en_term not in entry.translation:
+                    if (jp_term in entry.original
+                            and not self._has_term(entry.translation, en_term)):
                         still_mismatched += 1
                         break
             msg_text = f"Fixed {fixed} entries via text replacement."

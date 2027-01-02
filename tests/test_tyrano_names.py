@@ -2,7 +2,7 @@
 
 import pytest
 
-from translator.project_model import TranslationProject
+from translator.project_model import TranslationEntry, TranslationProject
 from translator.tyrano_names import NAMES_FILE, called_names, name_entries
 from translator.tyranoscript import TyranoScriptParser
 
@@ -102,6 +102,121 @@ def test_speaker_lines(game):
     ("Masaru: [x]\n y", "#Masaru x y"), (" ", "#勝"), ("", "#勝")])
 def test_odd_name_translations_keep_the_tag_valid(game, name, expected):
     assert _export(game, {"勝": name})[1] == expected
+
+
+@pytest.mark.parametrize("tag, name, expected", [
+    ("#山田 太郎", "山田 太郎", "#Taro Yamada"),
+    ("#山田　太郎:smile", "山田　太郎", "#Taro Yamada:smile"),
+    ("#山田: happy", "山田", "#Taro Yamada: happy"),
+    ("# 山田", "山田", "# Taro Yamada")])
+def test_speaker_tags_with_spaces_stay_tags(game, tag, name, expected):
+    """Regression: these were read as dialogue and exported as "_#Taro"."""
+    scene = game / "data/scenario/first.ks"
+    scene.write_text(f"*start\n{tag}\nおはよう[p]\n", encoding="utf-8")
+    entries = TyranoScriptParser().load_project(str(game))
+    assert [e.original for e in entries if e.field == "dialog"] == ["おはよう[p]"]
+    assert name in [e.original for e in entries if e.file == NAMES_FILE]
+    # A 1.3.0 save holds the tag as a dialogue line: ignored, not an error
+    old = TranslationEntry(id="first.ks/line_2", file="first.ks", field="dialog",
+                           original=tag, translation="#Old", status="translated")
+    for e in entries:
+        if e.original == name:
+            e.translation, e.status = "Taro Yamada", "translated"
+    TyranoScriptParser().save_project(str(game), entries + [old])
+    assert scene.read_text(encoding="utf-8").splitlines()[1] == expected
+
+
+def test_lines_moved_onto_a_speaker_tag_are_reported(game):
+    """Regression: a game update that shifts the lines dropped the
+    translations without a word."""
+    from translator import game_io
+    scene = game / "data/scenario/first.ks"
+    scene.write_text("*s\n#\nおはよう[p]\n#\nうん[p]\n", encoding="utf-8")
+    entries = TyranoScriptParser().load_project(str(game))
+    for e in entries:
+        if e.field == "dialog":
+            e.translation, e.status = "English", "translated"
+    scene.write_text("*s\n[cm]\n#\nおはよう[p]\n#\nうん[p]\n", encoding="utf-8")
+    with pytest.raises(game_io.PartialExportError, match="first.ks: 2 translated"):
+        TyranoScriptParser().save_project(str(game), entries)
+
+
+@pytest.mark.parametrize("tag", [
+    '[ptext layer="1" text="開始" x="1"]', '[glink text="開始" target="a"]'])
+@pytest.mark.parametrize("english, written", [
+    ("Start now", "Start&nbsp;now"), (" Start\nnow ", "Start&nbsp;now"),
+    ("&f.x", "＆f.x")])
+def test_labels_and_choices_are_exported(game, tag, english, written):
+    """Regression: [ptext] labels were translated but never written."""
+    scene = game / "data/scenario/first.ks"
+    scene.write_text(f"*start\n{tag}\n", encoding="utf-8")
+    assert _export(game, {"開始": english})[1] == tag.replace("開始", written)
+
+
+def test_lang_js_escapes_and_repeated_keys(game):
+    """Escaped quotes used to end the text early and broke the file."""
+    lang = game / "tyrano" / "lang.js"
+    source = ('var l = {word: {\n  esc: "「\\"保存\\"」します",\n'
+              '  // go: "古い",\n'
+              '  "two": "一行\\n二行",\n  go: "進む",\n  odd: "\\x41です",\n'
+              '}, other: {\n  go: "別",\n}};\n')
+    lang.write_text(source, encoding="utf-8")
+    entries = [e for e in TyranoScriptParser().load_project(str(game))
+               if e.file == "_system/lang.js"]
+    assert [e.original for e in entries] == ["「\"保存\"」します", "一行\n二行", "進む"]
+    for e, english in zip(entries, ['Save "it"', "One\nTwo", "Go"]):
+        e.translation, e.status = english, "translated"
+    for _ in range(2):       # no "text changed" error, and the same twice
+        TyranoScriptParser().save_project(str(game), entries)
+        assert lang.read_text(encoding="utf-8") == (
+            source.replace('「\\"保存\\"」します', 'Save \\"it\\"')
+            .replace("一行\\n二行", "One\\nTwo").replace("進む", "Go"))
+
+
+def test_js_text():
+    from translator.tyranoscript import _js_text
+    assert _js_text(r"it\'s") == "it's"
+    assert _js_text(r"a\\'b") == "a\\'b"         # a backslash, then a quote
+    assert _js_text(r"\x41") is None
+
+
+def test_approved_name_replaces_an_older_glossary_term(win, monkeypatch):
+    """The name step shows "Masaru" (corrected in the table): Apply means it,
+    also when the glossary and the definition still say "Katsu"."""
+    _translate_names(win, 勝="Masaru", 瑞希="Mizuki")
+    jname = win.project.get_entry_by_id("defs.ks/jname/瑞希")
+    jname.translation, jname.status = "Miharu", "translated"
+    win.project.glossary["勝"] = "Katsu"
+    _dialog(monkeypatch, {})
+    win._check_names()
+    assert win.client.glossary["勝"] == "Masaru"
+    assert jname.translation == "Mizuki"
+
+
+@pytest.mark.parametrize("english, written", [
+    ("One\\n\\nTwo", "One\\n\\nTwo"), ('A "b"', 'A \\"b\\"')])
+def test_lang_js_entry_of_an_older_save_is_still_written(game, english, written):
+    """Older saves hold the text as it is in the file, backslashes included."""
+    lang = game / "tyrano" / "lang.js"
+    lang.write_text('var l = {a: "一行\\n\\n二行"};\n', encoding="utf-8")
+    entry = TranslationEntry(
+        id="_system/lang.js/a", file="_system/lang.js", field="system_ui",
+        original="一行\\n\\n二行", translation=english, status="translated")
+    TyranoScriptParser().save_project(str(game), [entry])
+    assert lang.read_text(encoding="utf-8") == 'var l = {a: "%s"};\n' % written
+
+
+def test_no_names_warning_only_when_there_are_names(win, monkeypatch):
+    from translator.widgets import main_window as mw
+    asked, started = [], []
+    monkeypatch.setattr(mw.QMessageBox, "warning", lambda *a, **k: (
+        asked.append(1), mw.QMessageBox.StandardButton.No)[1])
+    monkeypatch.setattr(win, "_start_batch", lambda **k: started.append(k))
+    win._batch_translate_dialogue()
+    assert asked == [1] and started == []
+    win.project.entries = [e for e in win.project.entries if e.file != NAMES_FILE]
+    win._batch_translate_dialogue()
+    assert asked == [1] and started == [{"mode": "dialogue"}]
 
 
 def test_lines_the_engine_would_drop_are_escaped(game):

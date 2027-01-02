@@ -24,7 +24,11 @@ The release workflow publishes the section whose heading matches the pushed tag
 - TyranoScript: a translated line that starts with `*`, `@`, `;` or `#` (such as `*Pfft*`) disappeared in the game, because the engine reads it as a label, command, comment or speaker.
 - TyranoScript: the name box stayed in Japanese for speakers the game doesn't define as characters.
 - TyranoScript: dialogue lines that start with `[wait]`, `[delay]`, `[resetdelay]` or `[er]` were skipped and stayed in Japanese. These tags are now also protected inside a line, like `[r]` and `[p]`.
-- TyranoScript: system messages (such as "return to title?") are now found in newer games, whose `tyrano/lang.js` writes its keys without quotes.
+- TyranoScript: system messages (such as "return to title?") are now found in newer games, whose `tyrano/lang.js` writes its keys without quotes. Messages with escaped quotes or line breaks are read and written correctly.
+- TyranoScript: on-screen labels (`[ptext]`) were translated but never written to the game.
+- TyranoScript: speaker tags with a space in them (`#山田 太郎`) were treated as dialogue. They are now speaker names.
+- Apply Glossary no longer lowercases titles and sentence starts when a glossary term is lowercase ("magic" turned "Magic Swordsman" into "magic Swordsman"), and finds short names that happen to be part of another word ("Ai" in "said").
+- Scan Translated Game and Build from Translations add their terms to this project's glossary. They used to go into the general glossary, so one game's names were applied to every other game.
 
 ## [1.3.0] - 2026-11-26
 

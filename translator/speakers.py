@@ -254,26 +254,35 @@ _NAME_ONLY_FIELDS = ("speaker_name", "jname")
 _NAME_FIELDS = _NAME_ONLY_FIELDS + ("name", "nickname")
 
 
-def store_names(project, names: dict, status: str = "translated") -> list:
+def store_names(project, names: dict, status: str = "translated",
+                edited=()) -> list:
     """Put {Japanese name: English} into the glossary and the name entries.
 
+    Only gaps are filled: untranslated entries and terms the glossary lacks.
+    A name in ``edited`` was typed by the user just now, so it also replaces
+    what is there, except database names they already reviewed. Skipped
+    entries are never touched.
     ``status`` is "reviewed" for names the user checked, so no later bulk
-    pass rewrites them. Database names the user already reviewed are kept.
-    Returns the entries that changed.
+    pass rewrites them. Returns the entries that changed.
     """
     changed = []
     for e in project.entries:
         en = names.get(e.original)
-        if not en or e.field not in _NAME_FIELDS:
+        if not en or e.field not in _NAME_FIELDS or e.status == "skipped":
             continue
         name_only = e.field in _NAME_ONLY_FIELDS
-        if e.status == "reviewed" and not (name_only and status == "reviewed"):
-            continue
-        if e.translation != en or (name_only and e.status != status):
+        if e.status != "untranslated":
+            if e.original in edited:
+                if e.status == "reviewed" and not name_only:
+                    continue
+            elif not (name_only and e.translation == en
+                      and status == "reviewed"):
+                continue        # not what the user was shown: leave it
+        if e.translation != en or e.status != status:
             e.translation, e.status = en, status
             changed.append(e)
     for jp, en in names.items():
-        if en and en != jp:
+        if en and en != jp and (jp in edited or jp not in project.glossary):
             project.glossary[jp] = en
     return changed
 

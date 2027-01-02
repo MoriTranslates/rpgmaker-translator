@@ -498,6 +498,52 @@ def test_known_names_are_not_asked_again(win, monkeypatch):
     assert sent == [] and win.client.glossary["幸来"] == "Yukiko"
 
 
+@pytest.mark.parametrize("field", ["name", "speaker_name"])
+@pytest.mark.parametrize("status", ["translated", "reviewed", "skipped"])
+def test_untouched_picker_keeps_names_edited_in_the_table(
+        win, monkeypatch, field, status):
+    """Regression: pressing Apply put the glossary's name over a correction
+    made in the table, and un-skipped skipped names."""
+    from translator.widgets import main_window as mw
+    monkeypatch.setattr(mw.SpeakerGenderDialog, "exec", lambda self: True)
+    e = TranslationEntry(id="n", file="Enemies.json", field=field,
+                         original="幸来", translation="Brigand", status=status)
+    win.project.entries.append(e)
+    win.project.glossary["幸来"] = "Bandit"
+    win._rebuild_glossary()
+    win._open_speaker_genders(before_batch=True)
+    assert (e.translation, e.status) == ("Brigand", status)
+    assert win.project.glossary["幸来"] == "Bandit"
+
+
+@pytest.mark.parametrize("status, english", [
+    ("translated", "Brigand"), ("reviewed", "Brigand"), ("skipped", "Bandit")])
+def test_translating_speakers_never_overwrites_an_entry(
+        win, monkeypatch, status, english):
+    """This runs before the user is asked anything, so it only fills gaps."""
+    _names_reply(monkeypatch, win, {"name1": "bandit"})
+    e = TranslationEntry(id="n", file="Troops.json", field="name",
+                         original="幸来", translation="Brigand", status=status)
+    win.project.entries.append(e)
+    win._translate_speaker_names(["幸来"])
+    assert (e.translation, e.status) == ("Brigand", status)
+    assert win.project.glossary["幸来"] == english
+
+
+def test_edited_name_replaces_unreviewed_ones_only():
+    def entry(eid, field, status):
+        return TranslationEntry(id=eid, file="x", field=field, original="勝",
+                                translation="Katsu", status=status)
+    p = TranslationProject(entries=[
+        entry("a", "name", "translated"), entry("b", "name", "reviewed"),
+        entry("c", "jname", "reviewed"), entry("d", "jname", "skipped")])
+    p.glossary["勝"] = "Katsu"
+    S.store_names(p, {"勝": "Masaru"}, "reviewed", edited={"勝"})
+    assert [e.translation for e in p.entries] == [
+        "Masaru", "Katsu", "Masaru", "Katsu"]
+    assert p.entries[3].status == "skipped" and p.glossary["勝"] == "Masaru"
+
+
 def test_picker_saves_an_edited_name(win, monkeypatch):
     from translator.widgets import main_window as mw
 

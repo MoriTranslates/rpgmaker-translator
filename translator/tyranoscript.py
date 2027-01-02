@@ -41,9 +41,22 @@ _COMMAND_LINE_RE = re.compile(r'^\s*[\[@]')
 _TEXT_LEAD_RE = re.compile(
     r'\[(?:wait\s[^\]]*|delay\s[^\]]*|resetdelay|er)\]', re.IGNORECASE)
 
-# lang.js entry: "key": "value" or key: "value"
+# lang.js entry: "key": "value" or key: "value"; the value may hold escapes
+_LANG_VALUE = r'"((?:[^"\\\n]|\\.)*)"'
 _LANG_ENTRY_RE = re.compile(
-    r'(?:"(\w+)"|(?<![\w"])([A-Za-z_]\w*))\s*:\s*"([^"]+)"')
+    r'(?:"(\w+)"|(?<![\w"])([A-Za-z_]\w*))\s*:\s*' + _LANG_VALUE)
+
+
+def _js_text(raw: str) -> str | None:
+    """The text of a double-quoted JS string, None if it has escapes that
+    JSON doesn't know (such a string is left alone)."""
+    # \' is valid in JS only
+    raw = re.sub(r"\\(.)", lambda m: "'" if m.group(1) == "'" else m.group(0), raw)
+    try:
+        return json.loads(f'"{raw}"', strict=False)
+    except ValueError:
+        return None
+
 
 # jname="..." in character definition tags
 _JNAME_RE = re.compile(r'jname="([^"]+)"')
@@ -90,6 +103,18 @@ def _split_ks_lines(text: str, keepends: bool = False) -> list[str]:
 def _attr_safe(text: str) -> str:
     """Make a translation safe inside a tag attribute (name="..."/text="...")."""
     return text.replace('"', "'").replace("[", "").replace("]", "")
+
+
+def _text_attr(text: str) -> str:
+    """A translation as the value of text="..." in [glink]/[dialog]/[ptext].
+
+    One line, and spaces as &nbsp; because the engine strips them.  A leading
+    "&" would make the engine evaluate the text as an expression.
+    """
+    text = " ".join(_attr_safe(text).split())
+    if text.startswith("&"):
+        text = "＆" + text[1:]
+    return text.replace(" ", "&nbsp;")
 
 
 def _js_single_quoted(text: str) -> str:
@@ -236,7 +261,7 @@ class TyranoScriptParser:
             elif entry.field == "jname":
                 # jname entries: replace in the tag
                 lookup.setdefault(file_key, {})[entry.id] = entry.translation
-            elif entry.field == "choice":
+            elif entry.field in ("choice", "ptext"):
                 lookup.setdefault(file_key, {})[entry.id] = entry.translation
 
         speakers = SpeakerWriter(self._read_all_ks(original_dir), entries)
@@ -274,15 +299,14 @@ class TyranoScriptParser:
             if line_originals.get(file_key):
                 # Re-parse the source exactly like load did; a line whose
                 # text changed (game update / hand edit) keeps the game's
-                # text and is reported.  *label lines are never written
-                # (an old save may still hold one): not a change.
+                # text and is reported.  *label and #speaker lines are never
+                # written (an old save may still hold one): not a change.
                 fresh = {e.id: e.original
                          for e in self._parse_ks_file(Path(src), file_key)}
                 for line_num, (eid, orig) in line_originals[file_key].items():
                     if fresh.get(eid) == orig:
                         continue
-                    is_label = (0 < line_num <= len(lines)
-                                and lines[line_num - 1].strip().startswith("*"))
+                    is_label = orig.lstrip().startswith(("*", "#"))
                     if not is_label and translations.get(line_num) != orig:
                         changed_lines[file_key] = (
                             changed_lines.get(file_key, 0) + 1)
@@ -314,21 +338,15 @@ class TyranoScriptParser:
                             elif entry_id.startswith(file_key + "/choice/"):
                                 old_text = entry_id.split("/choice/", 1)[1]
                                 if f'text="{old_text}"' in line:
-                                    # Replace spaces with &nbsp; in glink/dialog text
-                                    # TyranoScript parser strips spaces inside quoted attrs
-                                    nbsp_trans = _attr_safe(trans).replace(" ", "&nbsp;")
                                     line = line.replace(
                                         f'text="{old_text}"',
-                                        f'text="{nbsp_trans}"')
+                                        f'text="{_text_attr(trans)}"')
                             elif entry_id.startswith(file_key + "/ptext/"):
                                 old_text = entry_id.split("/ptext/", 1)[1]
                                 if f'text="{old_text}"' in line:
-                                    # Replace spaces with &nbsp; in ptext
-                                    # TyranoScript parser strips spaces
-                                    nbsp_trans = _attr_safe(trans).replace(" ", "&nbsp;")
                                     line = line.replace(
                                         f'text="{old_text}"',
-                                        f'text="{nbsp_trans}"')
+                                        f'text="{_text_attr(trans)}"')
 
                     # Apply eval_var replacements to [eval] and [if/elsif]
                     if eval_var_map:
@@ -843,16 +861,25 @@ class TyranoScriptParser:
             for key, (orig, trans) in lang_entries.items():
                 # Replace "key":"old_value" with "key":"new_value"
                 literal = json.dumps(trans, ensure_ascii=False)
+                hits = {True: 0, False: 0}      # value is still the original?
 
-                def _put(m, lit=literal, orig=orig, trans=trans):
-                    if m.group(2) != orig:
-                        if trans != orig:
-                            changed[0] += 1
-                        return m.group(0)       # game's text changed: keep
-                    return m.group(1) + lit
+                def _put(m, lit=literal, orig=orig, trans=trans, hits=hits):
+                    value = _js_text(m.group(2))
+                    same = orig in (value, m.group(2))
+                    hits[same] += 1
+                    if same and orig != value:
+                        # A save from before escapes were decoded holds a
+                        # line break as backslash + n, also in the English
+                        lit = json.dumps(_js_text(trans) or trans,
+                                         ensure_ascii=False)
+                    return m.group(1) + lit if same else m.group(0)
                 text = re.sub(
                     rf'((?:"{re.escape(key)}"|(?<![\w"]){re.escape(key)})'
-                    r'\s*:\s*)"([^"]*)"', _put, text)
+                    r'\s*:\s*)' + _LANG_VALUE, _put, text)
+                # A key can occur in two sections with different texts; only
+                # when none of them matches did the game's text change
+                if hits[False] and not hits[True] and trans != orig:
+                    changed[0] += 1
             game_io.atomic_write_text(lang_path, text)
             break
         return changed[0]
@@ -920,9 +947,14 @@ class TyranoScriptParser:
                 continue
             # Parse the word:{} section — key:"value" pairs
             # Match "key":"value" patterns where value contains Japanese
+            seen = set()        # entry ids are made from the key
             for m in _LANG_ENTRY_RE.finditer(text):
-                key, value = m.group(1) or m.group(2), m.group(3)
-                if JAPANESE_RE.search(value):
+                line_start = text.rfind("\n", 0, m.start()) + 1
+                if text[line_start:m.start()].lstrip().startswith("//"):
+                    continue        # commented out
+                key, value = m.group(1) or m.group(2), _js_text(m.group(3))
+                if value and key not in seen and JAPANESE_RE.search(value):
+                    seen.add(key)
                     entries.append(TranslationEntry(
                         id=f"_system/lang.js/{key}",
                         file="_system/lang.js",

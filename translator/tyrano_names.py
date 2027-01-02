@@ -17,8 +17,9 @@ from .project_model import TranslationEntry
 
 NAMES_FILE = "_names"
 
-# Speaker tag: #name, #name:face or # (clear)
-SPEAKER_RE = re.compile(r'^#([^:\s]*)(?::\S+)?$')
+# Speaker tag: #name, #name:face or # (clear). To the engine every line that
+# starts with # is one, also with spaces in it: "#山田 太郎", "#勝: happy"
+SPEAKER_RE = re.compile(r'^#\s*([^:]*?)\s*(?::.*)?$')
 _ISCRIPT_START = re.compile(r'^\s*\[iscript\]', re.IGNORECASE)
 _ISCRIPT_END = re.compile(r'^\s*\[endscript\]', re.IGNORECASE)
 
@@ -150,5 +151,6 @@ class SpeakerWriter:
             if m and m.group(1) and m.group(1) not in self._ids:
                 new = self._translate(m.group(1))
                 if new:
-                    out[i] = line.replace("#" + m.group(1), "#" + new, 1)
+                    # Only "#" and spaces come before the name
+                    out[i] = line.replace(m.group(1), new, 1)
         return out

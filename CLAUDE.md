@@ -302,6 +302,13 @@ All pushed to master. Recent commits (newest first):
 
 ## Future Roadmap (Not Implemented)
 
+### Priority 3 — Patch export + MV fixes (found on "My happiness ≠ her happiness", 2026-11-20)
+- [ ] **Drop-in patch export is the default.** Add a "Create Drop-in Patch…" export: a zip laid out at the game's real paths (`www/data/*.json`, `www/js/plugins.js`, plus any plugin/image files the export added), with a README and NO install.bat or uninstall.bat. README: back up `www` first, extract over the game folder, launch with the game's real .exe (detect it; don't assume Game.exe). Keep "Create Install Package" as an option, not the default.
+- [ ] **Bundle every file that plugins.js turns on.** Both current zip exports (Create Install Package, Create Patch from Game Folder) write a plugins.js that enables TranslationSplash, but they leave out `js/plugins/TranslationSplash.js` and `img/system/TranslationSplash.png`. A fresh install then fails with "Failed to load: js/plugins/TranslationSplash.js". Regression test: every enabled plugin in the packaged plugins.js has its .js file either in the zip or in the original game.
+- [ ] **End-of-line YEP name boxes.** Lines like `「…」\n<八尋>` (namebox at the END) aren't detected: the namebox field stays empty, the Japanese name is exported unchanged (YEP shows it), and glossary checks count the speaker tag as a term hit.
+- [ ] **Apply Glossary can't fix names inside dialogue.** It only learns old spellings from entries whose whole original is the term, so names that only appear mid-sentence (神木 → Kamiki had 20+ spellings) never get fixed. Option: let the user list known wrong spellings per term, or retranslate only the lines containing the term (excluding namebox tags).
+- [ ] **YEP word wrap in English.** Warn (or offer to fix) when YEP_MessageCore has "Word Wrap Space" = false, or `<WordWrap>` boxes glue words together across line breaks ("SHINRYU,I got").
+
 ### Priority 4 — UI Enhancements
 - [ ] Spell checker — `pyspellchecker` + `QSyntaxHighlighter` on translation editor, red underlines on misspelled words, right-click suggestions + "Add to Dictionary", skips control codes/placeholders (English only)
 

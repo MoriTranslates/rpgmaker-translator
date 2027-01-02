@@ -28,7 +28,7 @@ class GlossaryScanDialog(QDialog):
 
         layout.addWidget(QLabel(
             f"Found {len(self._pairs)} glossary candidates from the translated game.\n"
-            "Check the terms you want to add to your general glossary."
+            "Check the terms you want to add to this project's glossary."
         ))
 
         # Filter bar
