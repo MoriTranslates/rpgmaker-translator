@@ -96,12 +96,12 @@ def test_message_names_the_worker_setting():
     assert "GPU" in title
     assert "20%" in text and SUGOI in text
     assert "Parallel workers from 3 to 1 and click Save" in text
-    assert "1. Stop the translation" in text
+    assert "1. Click Stop Translation" in text
 
 
 def test_message_with_one_worker_does_not_blame_workers():
     text = gpu_fit_message(SUGOI, 8, 1, True, False)[1]
-    assert "workers" not in text and "Stop the translation" not in text
+    assert "workers" not in text and "Stop Translation" not in text
     assert "smaller model" in text
 
 
@@ -203,6 +203,70 @@ def test_batch_lines_trigger_a_throttled_check(qapp, win, monkeypatch):
     _settle(qapp, win._gpu_fit)
     assert calls == [SUGOI, SUGOI]
     _running(monkeypatch, win, False)
+
+
+def _popup_while_running(qapp, win, monkeypatch):
+    _answers(monkeypatch, win, 20)
+    _running(monkeypatch, win)
+    stops = []
+    monkeypatch.setattr(win, "_stop_translation", lambda: stops.append(1))
+    win.engine.entry_done.emit("a", "b")
+    _settle(qapp, win._gpu_fit)
+    box = win._gpu_fit.box
+    return box, {b.text().replace("&", ""): b for b in box.buttons()}, stops
+
+
+def test_keep_going_and_escape_leave_the_batch_alone(qapp, win, monkeypatch):
+    box, buttons, stops = _popup_while_running(qapp, win, monkeypatch)
+    assert set(buttons) == {"OK, Keep Going", "Stop Translation"}
+    assert box.defaultButton() is buttons["OK, Keep Going"]
+    assert box.escapeButton() is buttons["OK, Keep Going"]
+    buttons["OK, Keep Going"].click()
+    assert stops == [] and win._gpu_fit.box is None
+    _running(monkeypatch, win, False)
+
+
+@pytest.mark.parametrize("still_running", [True, False])
+def test_stop_button(qapp, win, monkeypatch, still_running):
+    _box, buttons, stops = _popup_while_running(qapp, win, monkeypatch)
+    _running(monkeypatch, win, still_running)
+    buttons["Stop Translation"].click()
+    assert stops == ([1] if still_running else [])
+    assert win._gpu_fit.box is None
+    _running(monkeypatch, win, False)
+
+
+def test_stop_cancels_the_wizard_when_it_runs_the_job(qapp, win, monkeypatch):
+    from translator.widgets import translation_wizard as tw
+
+    class Wizard(tw.TranslationWizard):
+        def __init__(self, parent):
+            tw.QDialog.__init__(self, parent)
+            self.rejected_by_popup = 0
+
+        def reject(self):
+            self.rejected_by_popup += 1
+
+        def done(self, result):
+            tw.QDialog.done(self, result)
+
+    wizard = Wizard(win)
+    wizard.show()
+    win._wizard_active = True
+    _box, buttons, stops = _popup_while_running(qapp, win, monkeypatch)
+    buttons["Stop Translation"].click()
+    assert wizard.rejected_by_popup == 1 and stops == []
+    win._wizard_active = False
+    wizard.hide()
+    _running(monkeypatch, win, False)
+
+
+def test_popup_outside_a_batch_only_has_ok(qapp, win, monkeypatch):
+    _answers(monkeypatch, win, 20)
+    win._gpu_fit.check()
+    _settle(qapp, win._gpu_fit)
+    assert [b.text().replace("&", "") for b in win._gpu_fit.box.buttons()] == ["OK"]
+    win._gpu_fit.box.accept()
 
 
 def test_polish_model_is_checked_too(qapp, win, monkeypatch):

@@ -11,7 +11,7 @@ The release workflow publishes the section whose heading matches the pushed tag
 
 ### Added
 - TyranoScript games packed with Electron (`resources/app.asar`) can be opened. The app offers to unpack the archive into `resources/app`, checks every file against the archive's checksums, and keeps the original as `app.asar.bak`. To undo it, delete the `app` folder and rename `app.asar.bak` back to `app.asar`.
-- A popup warns when part of the local model is running on the CPU because it doesn't fit in graphics memory, which makes translation much slower. It says how much is on the CPU and how to fix it (usually lowering Parallel workers to 1). It appears after the model loads or during a batch, doesn't pause the translation, and shows once per model and Workers setting.
+- A popup warns when part of the local model is running on the CPU because it doesn't fit in graphics memory, which makes translation much slower. It says how much is on the CPU and how to fix it (usually lowering Parallel workers to 1). It appears after the model loads, or during a batch, where you can choose "OK, Keep Going" or "Stop Translation" (the batch carries on until you choose). It shows once per model and Workers setting.
 
 ### Fixed
 - TyranoScript: dialogue lines that start with `[wait]`, `[delay]`, `[resetdelay]` or `[er]` were skipped and stayed in Japanese. These tags are now also protected inside a line, like `[r]` and `[p]`.

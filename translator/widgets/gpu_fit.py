@@ -13,6 +13,7 @@ from PyQt6.QtCore import QObject, Qt
 from PyQt6.QtWidgets import QMessageBox
 
 from .background_task import run_in_thread
+from .translation_wizard import TranslationWizard
 
 log = logging.getLogger(__name__)
 
@@ -35,7 +36,7 @@ def gpu_fit_message(model: str, cpu_percent: int, workers: int,
     steps = []
     last = ""
     if running:
-        steps.append("Stop the translation. Finished lines are kept.")
+        steps.append("Click Stop Translation. Finished lines are kept.")
     if not is_local:
         steps.append("On the server, lower OLLAMA_NUM_PARALLEL, free graphics "
                      "memory or use a smaller model, then restart Ollama.")
@@ -110,17 +111,36 @@ class GpuFitWatcher(QObject):
         self._warned.add((model, workers))
         log.warning("%d%% of %s is on the CPU (workers=%d)",
                     percent, model, workers)
+        running = window.engine.is_running
         title, text = gpu_fit_message(
-            model, percent, workers, window.client.is_local_server(),
-            window.engine.is_running)
+            model, percent, workers, window.client.is_local_server(), running)
         box = QMessageBox(window)
         box.setIcon(QMessageBox.Icon.Warning)
         box.setWindowTitle(title)
         box.setTextFormat(Qt.TextFormat.PlainText)
         box.setText(text)
+        if running:
+            keep = box.addButton("OK, Keep Going", QMessageBox.ButtonRole.RejectRole)
+            stop = box.addButton("Stop Translation",
+                                 QMessageBox.ButtonRole.DestructiveRole)
+            box.setDefaultButton(keep)
+            box.setEscapeButton(keep)
+            stop.clicked.connect(self._stop)
         box.finished.connect(self._on_closed)
         self.box = box
         box.open()   # not exec(): a running batch must carry on behind it
+
+    def _stop(self):
+        """Stop like the Stop button, or cancel the wizard when it runs the job
+        (stopping only the engine would let it go on to its next step)."""
+        window = self._window
+        if window._wizard_active:
+            for wizard in window.findChildren(TranslationWizard):
+                if wizard.isVisible():
+                    wizard.reject()
+                    return
+        if window.engine.is_running:   # may have finished meanwhile
+            window._stop_translation()
 
     def _on_closed(self, _result):
         box, self.box = self.box, None
