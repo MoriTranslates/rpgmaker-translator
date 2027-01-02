@@ -65,6 +65,7 @@ from .suspect_dialog import SuspectDialog
 from ..speakers import collect_speakers, lookup_speaker_gender
 from .variant_dialog import VariantDialog
 from .image_panel import ImagePanel
+from .gpu_fit import GpuFitWatcher
 from .gpu_monitor import GPUMonitorPanel
 from .queue_panel import QueuePanel
 from .event_viewer import EventViewerPanel
@@ -936,6 +937,9 @@ class MainWindow(QMainWindow):
         self.engine.checkpoint.connect(self._on_checkpoint)
         self.engine.finished.connect(self._on_batch_finished)
         self.engine.server_down.connect(self._on_server_down)
+        # Warns when the model doesn't fit on the GPU
+        self._gpu_fit = GpuFitWatcher(self)
+        self.engine.entry_done.connect(self._gpu_fit.on_entry_done)
 
     def _focus_search(self):
         if not self.project.entries:
@@ -2681,6 +2685,7 @@ class MainWindow(QMainWindow):
             if ok:
                 self.statusbar.showMessage(
                     f"{cleared}{model} loaded — ready to translate", 5000)
+                self._gpu_fit.check()
             else:
                 self.statusbar.showMessage(
                     f"Could not preload {model} — will load on first translate", 5000)

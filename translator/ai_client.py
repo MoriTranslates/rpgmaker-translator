@@ -1108,6 +1108,35 @@ class AIClient:
         except (requests.RequestException, OSError):
             return False
 
+    def model_cpu_percent(self, model: str) -> int | None:
+        """How much of a loaded model Ollama runs on the CPU, 0-100.
+
+        None means "can't tell" (cloud, server down, model not loaded, odd
+        reply), never "on the CPU".
+        """
+        if self.is_cloud or not model:
+            return None
+
+        def full_name(name) -> str:
+            name = str(name or "").lower()
+            return name if ":" in name.rsplit("/", 1)[-1] else name + ":latest"
+
+        try:
+            r = requests.get(f"{self.request_url}/api/ps", timeout=10)
+            data = r.json() if r.status_code == 200 else None
+        except (requests.RequestException, OSError, ValueError) as exc:
+            log.debug("Could not read where %s is loaded: %s", model, exc)
+            return None
+        models = data.get("models") if isinstance(data, dict) else None
+        for m in models or []:
+            if not isinstance(m, dict) or full_name(m.get("name")) != full_name(model):
+                continue
+            size, vram = m.get("size"), m.get("size_vram")
+            if not isinstance(size, int) or not isinstance(vram, int) or size <= 0:
+                return None
+            return max(0, min(100, round((size - vram) / size * 100)))
+        return None
+
     def unload_models(self) -> int:
         """Unload all models currently loaded in Ollama VRAM.
 
