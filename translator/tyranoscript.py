@@ -19,6 +19,8 @@ from pathlib import Path
 
 from . import JAPANESE_RE, TYRANO_CODE_RE, asar, game_io
 from .project_model import TranslationEntry
+from .tyrano_names import (
+    NAMES_FILE, SPEAKER_RE as _SPEAKER_RE, SpeakerWriter, name_entries)
 
 log = logging.getLogger(__name__)
 
@@ -28,6 +30,9 @@ _INLINE_TAG_RE = re.compile(
     r'\[(?:r|rr|l|p|heart|emb\s[^\]]*|ruby\s[^\]]*|graph\s[^\]]*|font\s[^\]]*|resetfont)\]',
     re.IGNORECASE,
 )
+
+# Text line whose first character means something else to the engine
+_ENGINE_LINE_RE = re.compile(r"(?m)^([^\S\n]*)([*@;#])")
 
 # Full-line command tags — skip these lines entirely
 _COMMAND_LINE_RE = re.compile(r'^\s*[\[@]')
@@ -39,9 +44,6 @@ _TEXT_LEAD_RE = re.compile(
 # lang.js entry: "key": "value" or key: "value"
 _LANG_ENTRY_RE = re.compile(
     r'(?:"(\w+)"|(?<![\w"])([A-Za-z_]\w*))\s*:\s*"([^"]+)"')
-
-# Speaker tag: #name, #name:face or # (clear)
-_SPEAKER_RE = re.compile(r'^#([^:\s]*)(?::\S+)?$')
 
 # jname="..." in character definition tags
 _JNAME_RE = re.compile(r'jname="([^"]+)"')
@@ -102,6 +104,8 @@ class TyranoScriptParser:
 
     def __init__(self):
         self.context_size = 3
+        # name -> jname; export after a resume never ran load_project
+        self._char_names = {}
 
     # ── Public API ─────────────────────────────────────────────
 
@@ -118,7 +122,7 @@ class TyranoScriptParser:
         if not scenario_dir:
             return []
 
-        entries = []
+        entries = self.load_names(project_dir)
         ks_files = sorted(Path(scenario_dir).rglob("*.ks"))
 
         # First pass: collect character name definitions
@@ -140,6 +144,33 @@ class TyranoScriptParser:
         entries.extend(self._extract_config_title(data_root))
 
         return entries
+
+    def load_names(self, project_dir: str,
+                   prefer_backup: bool = False) -> list[TranslationEntry]:
+        """The game's character names, one entry each (see tyrano_names).
+
+        ``prefer_backup`` reads the untranslated backup when the game was
+        already exported.
+        """
+        scenario_dir = self._find_scenario_dir(project_dir)
+        if not scenario_dir:
+            return []
+        original_dir = os.path.join(
+            os.path.dirname(scenario_dir), "scenario_original")
+        if prefer_backup and os.path.isdir(original_dir):
+            scenario_dir = original_dir
+        return name_entries(self._read_all_ks(scenario_dir))
+
+    @staticmethod
+    def _read_all_ks(folder: str) -> list[str]:
+        texts = []
+        for path in sorted(Path(folder).rglob("*.ks")):
+            try:
+                texts.append(path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError) as exc:
+                # Same files load_project leaves out
+                log.warning("Names: could not read %s: %s", path, exc)
+        return texts
 
     def save_project(self, project_dir: str, entries: list[TranslationEntry]):
         """Write translations back into .ks files.
@@ -189,6 +220,8 @@ class TyranoScriptParser:
                 continue  # handled via eval_var_map
             if entry.file.startswith("_system/"):
                 continue  # system files handled separately
+            if entry.file == NAMES_FILE:
+                continue  # speaker names, written by SpeakerWriter
             file_key = entry.file
             # Parse line number from entry ID
             parts = entry.id.rsplit("/", 1)
@@ -205,6 +238,8 @@ class TyranoScriptParser:
                 lookup.setdefault(file_key, {})[entry.id] = entry.translation
             elif entry.field == "choice":
                 lookup.setdefault(file_key, {})[entry.id] = entry.translation
+
+        speakers = SpeakerWriter(self._read_all_ks(original_dir), entries)
 
         # Process each .ks file (apply dialogue + eval_var replacements)
         all_ks_files = set()
@@ -233,7 +268,8 @@ class TyranoScriptParser:
             except UnicodeDecodeError:
                 with open(src, "r", encoding="shift_jis", errors="replace") as f:
                     text = f.read()
-            lines = _split_ks_lines(text, keepends=True)
+            source_lines = _split_ks_lines(text, keepends=True)
+            lines = speakers.write(source_lines)
 
             if line_originals.get(file_key):
                 # Re-parse the source exactly like load did; a line whose
@@ -1005,7 +1041,10 @@ class TyranoScriptParser:
         if trimmed and not self._LINE_TERM_RE.search(trimmed):
             clean_trans = trimmed + "\u00A0"
 
-        return indent + clean_trans
+        # A line that starts with one of these is a label, command, comment or
+        # speaker to the engine and its text is lost ("*Pfft*").  A leading
+        # "_" is TyranoScript's own way to say "this is text"; it isn't shown.
+        return _ENGINE_LINE_RE.sub(r"\1_\2", indent + clean_trans)
 
     def get_game_title(self, project_dir: str) -> str:
         """Try to extract game title from Config.tjs or package.json."""

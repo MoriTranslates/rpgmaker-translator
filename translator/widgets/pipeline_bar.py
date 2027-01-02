@@ -77,7 +77,8 @@ RPGMAKER_STEPS = [
 ]
 
 TYRANOSCRIPT_STEPS = [
-    ("dialogue", "Translate"),
+    ("db", "Translate Names"),
+    ("dialogue", "Translate Dialogue"),
     ("cleanup", "Clean Up"),
     ("wordwrap", "Word Wrap"),
     ("export", "Export"),

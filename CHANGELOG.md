@@ -13,7 +13,12 @@ The release workflow publishes the section whose heading matches the pushed tag
 - TyranoScript games packed with Electron (`resources/app.asar`) can be opened. The app offers to unpack the archive into `resources/app`, checks every file against the archive's checksums, and keeps the original as `app.asar.bak`. To undo it, delete the `app` folder and rename `app.asar.bak` back to `app.asar`.
 - A popup warns when part of the local model is running on the CPU because it doesn't fit in graphics memory, which makes translation much slower. It says how much is on the CPU and how to fix it (usually lowering Parallel workers to 1). It appears after the model loads, or during a batch, where you can choose "OK, Keep Going" or "Stop Translation" (the batch carries on until you choose). It shows once per model and Workers setting.
 
+- TyranoScript: a **Translate Names** step before the dialogue. These games have no database, so the glossary stayed empty and the model spelled a name differently from line to line (one game had Masaru/Katsu and Mizuki/Miharu/Miki). The app now collects every speaker, plus names the dialogue uses with kun/chan, translates them first and opens a Check Names table where you can correct them. The names then go into the glossary for the dialogue. Projects saved earlier get the names the next time you open them.
+
 ### Fixed
+- TyranoScript: export failed with an error after resuming a saved project without re-reading the game.
+- TyranoScript: a translated line that starts with `*`, `@`, `;` or `#` (such as `*Pfft*`) disappeared in the game, because the engine reads it as a label, command, comment or speaker.
+- TyranoScript: the name box stayed in Japanese for speakers the game doesn't define as characters.
 - TyranoScript: dialogue lines that start with `[wait]`, `[delay]`, `[resetdelay]` or `[er]` were skipped and stayed in Japanese. These tags are now also protected inside a line, like `[r]` and `[p]`.
 - TyranoScript: system messages (such as "return to title?") are now found in newer games, whose `tyrano/lang.js` writes its keys without quotes.
 

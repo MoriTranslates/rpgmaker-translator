@@ -66,6 +66,7 @@ from ..speakers import collect_speakers, lookup_speaker_gender
 from .variant_dialog import VariantDialog
 from .image_panel import ImagePanel
 from .gpu_fit import GpuFitWatcher
+from .names_dialog import NamesDialog, apply_names
 from .gpu_monitor import GPUMonitorPanel
 from .queue_panel import QueuePanel
 from .event_viewer import EventViewerPanel
@@ -2335,6 +2336,8 @@ class MainWindow(QMainWindow):
         # RPG Maker MV/MZ-specific: merge plugin entries added after the state was saved
         if self.handler.has_plugin_system and self.project.project_path:
             self._merge_new_plugin_entries()
+        if self.handler.db_is_names and self.project.project_path:
+            self._merge_name_entries()
 
         # A resume never re-reads the game to change the project: lines a
         # game update changed are skipped and listed by the export.  The
@@ -2383,6 +2386,48 @@ class MainWindow(QMainWindow):
         self._backfill_db_glossary()
         self._last_save_path = path
         return True
+
+    def _merge_name_entries(self) -> int:
+        """Add the character names to saves made before they were entries.
+
+        A name whose definition is already translated keeps that English.
+        Returns the number of entries added.
+        """
+        project = self.project
+        if any(e.file in self.handler.db_files for e in project.entries):
+            return 0
+        known = {e.original: e.translation for e in project.entries
+                 if e.field == "jname" and e.translation
+                 and e.status in ("translated", "reviewed")}
+        added = self.handler.parser.load_names(
+            project.project_path, prefer_backup=True)
+        for e in added:
+            if e.original in known:
+                e.translation, e.status = known[e.original], "translated"
+        if added:
+            project.entries[:0] = added
+            project._build_index()
+        return len(added)
+
+    def _check_names(self):
+        """Names step finished: let the user correct them, then put them in
+        the glossary for the dialogue (engines without a database)."""
+        if not self.handler.db_is_names:
+            return
+        names = [e for e in self.project.entries
+                 if e.file in self.handler.db_files and e.translation
+                 and e.status in ("translated", "reviewed")]
+        if not names:
+            return
+        dlg = NamesDialog(names, self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            for e in apply_names(self.project, dlg.names()):
+                self.trans_table.update_entry(e.id, e.translation, emit=False)
+        dlg.deleteLater()
+        self._backfill_db_glossary()
+        self._rebuild_glossary()
+        self._autosave()
+        self.file_tree.refresh_stats(self.project)
 
     def _merge_new_plugin_entries(self) -> int:
         """Extract plugin + System.json entries and merge any missing from project.
@@ -4173,6 +4218,7 @@ class MainWindow(QMainWindow):
         # Batch All: DB phase done → rebuild glossary → start dialogue phase
         if completed_batch and chained and mode == "db":
             self._batch_all_chained = False
+            self._check_names()
             self._backfill_db_glossary()
             self._rebuild_glossary()
             self._autosave()
@@ -4228,8 +4274,12 @@ class MainWindow(QMainWindow):
         if cost_str:
             msg += f" | {cost_str}"
         self.statusbar.showMessage(msg, 15000)
-        # After a full batch, warn about name collisions (different JP → same EN)
-        if completed_batch and mode in ("db", "all", "dialogue"):
+        if completed_batch and mode == "db" and not chained:
+            self._check_names()
+        # After a full batch, warn about name collisions (different JP → same EN).
+        # Not for character names: kanji and kana of one name should match.
+        if (completed_batch and mode in ("db", "all", "dialogue")
+                and not self.handler.db_is_names):
             self._warn_name_collisions()
         # Auto-export review file if enabled
         if self._export_review_file and not stopped:
@@ -4955,12 +5005,16 @@ class MainWindow(QMainWindow):
         )
         if db_glossary_count == 0:
             reply = QMessageBox.warning(
-                self, "No DB Names Translated",
-                "No database names (items, skills, enemies, etc.) have been "
-                "translated yet.\n\n"
+                self, "No Names Translated",
+                ("No character names have been "
+                 if self.handler.db_is_names else
+                 "No database names (items, skills, enemies, etc.) have been ")
+                + "translated yet.\n\n"
                 "Translating dialogue without glossary terms may produce "
                 "inconsistent item/character names.\n\n"
-                "Recommended: Run 'Batch DB' first to translate names, "
+                "Recommended: Run "
+                + ("'Translate Names'" if self.handler.db_is_names
+                   else "'Batch DB'") + " first to translate names, "
                 "then QA them before translating dialogue.\n\n"
                 "Continue anyway?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
@@ -5159,7 +5213,7 @@ class MainWindow(QMainWindow):
             f = entry.file
             if f in ("Actors.json", "Classes.json", "Items.json",
                      "Weapons.json", "Armors.json", "Skills.json",
-                     "States.json", "Enemies.json", "System.json"):
+                     "States.json", "Enemies.json", "System.json", "_names"):
                 return (0, f)
             if f == "CommonEvents.json":
                 return (1, f)
@@ -5214,7 +5268,8 @@ class MainWindow(QMainWindow):
 
         if not untranslated:
             if not self._wizard_active:
-                labels = {"all": "All entries", "db": "DB entries", "dialogue": "Dialogue entries"}
+                labels = {"all": "All entries", "dialogue": "Dialogue entries",
+                          "db": "Names" if self.handler.db_is_names else "DB entries"}
                 QMessageBox.information(self, "Done", f"{labels[mode]} are already translated!")
             return False
 

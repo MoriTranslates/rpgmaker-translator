@@ -27,6 +27,8 @@ class EngineHandler:
     has_patch_zip: bool = False         # JSON-based patch zip export
     has_wordwrap: bool = False          # Word wrap step in pipeline
     has_speaker_processing: bool = False  # Namebox / speaker name detection
+    db_is_names: bool = False           # The "db" step is the character names,
+                                        # which the user checks before dialogue
 
     # ── Pipeline steps: list of (key, label) ─────────────────
     pipeline_steps: list[tuple[str, str]] = []
@@ -295,8 +297,16 @@ class TyranoScriptHandler(EngineHandler):
     has_wordwrap = True
     system_prompt_key = "tyranoscript"
 
+    # No database: the character names take its place, so they are in the
+    # glossary before the dialogue is translated
+    has_db_split = True
+    db_is_names = True
+    db_files = {"_names"}
+    auto_glossary_fields = {"_names": ("speaker_name",)}
+
     pipeline_steps = [
-        ("dialogue", "Translate"),
+        ("db", "Translate Names"),
+        ("dialogue", "Translate Dialogue"),
         ("cleanup", "Clean Up"),
         ("wordwrap", "Word Wrap"),
         ("export", "Export"),

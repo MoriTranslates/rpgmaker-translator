@@ -197,6 +197,9 @@ class TranslationWizard(QDialog):
 
         # Smart defaults
         entries = project.entries if project else []
+        db_label = ("character names" if handler.db_is_names else "database")
+        if handler.db_is_names:
+            self.cb_db.setText("1. Translate character names (you check them first)")
 
         if has_db_split:
             # RPG Maker MV/MZ, VX Ace, RM2K: separate DB and dialogue steps
@@ -207,10 +210,10 @@ class TranslationWizard(QDialog):
 
             self.cb_db.setChecked(has_db_untranslated)
             if not db_entries:
-                self.cb_db.setText("1. Translate database (no DB entries)")
+                self.cb_db.setText(f"1. Translate {db_label} (none found)")
                 self.cb_db.setEnabled(False)
             elif not has_db_untranslated:
-                self.cb_db.setText("1. Translate database (all done)")
+                self.cb_db.setText(f"1. Translate {db_label} (all done)")
             self.cb_dialogue.setChecked(has_dialogue_untranslated)
             if not dialogue_entries:
                 self.cb_dialogue.setText("2. Translate dialogue (no dialogue entries)")
@@ -517,9 +520,12 @@ class TranslationWizard(QDialog):
 
         if step == WizardStep.TRANSLATE_DB:
             self.step_label.setText(
-                f"Step {step_num}/{total_steps}: Translating database...")
+                f"Step {step_num}/{total_steps}: Translating "
+                + ("names..." if self.mw.handler.db_is_names else "database..."))
             self.progress_bar.setRange(0, 0)  # indeterminate until first progress
-            self.detail_label.setText("Names, items, skills, enemies, terms...")
+            self.detail_label.setText(
+                "Character names..." if self.mw.handler.db_is_names
+                else "Names, items, skills, enemies, terms...")
             self.mw._wizard_active = True
             self.mw._batch_all_chained = False
             QTimer.singleShot(200, lambda: self._start_batch_step("db"))
@@ -537,7 +543,7 @@ class TranslationWizard(QDialog):
                 self.step_label.setText(
                     f"Step {step_num}/{total_steps}: Translating dialogue...")
                 self.progress_bar.setRange(0, 0)
-                self.detail_label.setText("Building glossary from database, then translating...")
+                self.detail_label.setText("Building glossary from the names, then translating...")
                 # Backfill glossary from DB translations
                 self.mw._backfill_db_glossary()
                 self.mw._rebuild_glossary()
@@ -699,7 +705,8 @@ class TranslationWizard(QDialog):
             db_count = sum(1 for e in self.mw.project.entries
                            if e.file in self.mw.handler.db_files
                            and e.status in ("translated", "reviewed"))
-            self.detail_label.setText(f"Done — {db_count} database entries translated.")
+            self.detail_label.setText(f"Done — {db_count} names and terms translated.")
+            self.mw._check_names()
         elif step == WizardStep.TRANSLATE_DIALOGUE:
             total_translated = self.mw.project.translated_count
             self.detail_label.setText(
