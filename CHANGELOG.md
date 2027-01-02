@@ -13,9 +13,13 @@ The release workflow publishes the section whose heading matches the pushed tag
 - TyranoScript games packed with Electron (`resources/app.asar`) can be opened. The app offers to unpack the archive into `resources/app`, checks every file against the archive's checksums, and keeps the original as `app.asar.bak`. To undo it, delete the `app` folder and rename `app.asar.bak` back to `app.asar`.
 - A popup warns when part of the local model is running on the CPU because it doesn't fit in graphics memory, which makes translation much slower. It says how much is on the CPU and how to fix it (usually lowering Parallel workers to 1). It appears after the model loads, or during a batch, where you can choose "OK, Keep Going" or "Stop Translation" (the batch carries on until you choose). It shows once per model and Workers setting.
 
-- TyranoScript: a **Translate Names** step before the dialogue. These games have no database, so the glossary stayed empty and the model spelled a name differently from line to line (one game had Masaru/Katsu and Mizuki/Miharu/Miki). The app now collects every speaker, plus names the dialogue uses with kun/chan, translates them first and opens a Check Names table where you can correct them. The names then go into the glossary for the dialogue. Projects saved earlier get the names the next time you open them.
+- TyranoScript: a **Translate Names** step before the dialogue. These games have no database, so the glossary stayed empty and the model spelled a name differently from line to line (one game had Masaru/Katsu and Mizuki/Miharu/Miki). The app now collects every speaker, plus names the dialogue uses with kun/chan, translates them first and opens the Speakers and Narrator picker, where you check names and genders together. The names then go into the glossary for the dialogue. Projects saved earlier get the names the next time you open them.
+
+### Changed
+- Speakers and Narrator (all engines): the speakers' names are translated before the picker opens, so you no longer pick he/she for a name you can't read. English names can be corrected in the picker and go into the glossary. Before the first batch, the guessed genders are already filled in for you to check. The guess now also looks at what others call the character (くん or ちゃん).
 
 ### Fixed
+- Translate All did nothing but say "already translated" when the names or database were done and only dialogue was left.
 - TyranoScript: export failed with an error after resuming a saved project without re-reading the game.
 - TyranoScript: a translated line that starts with `*`, `@`, `;` or `#` (such as `*Pfft*`) disappeared in the game, because the engine reads it as a label, command, comment or speaker.
 - TyranoScript: the name box stayed in Japanese for speakers the game doesn't define as characters.

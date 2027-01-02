@@ -151,20 +151,17 @@ def win(qapp, game, monkeypatch):
 
 
 def _dialog(monkeypatch, edits, accept=True):
-    from PyQt6.QtWidgets import QDialog
     from translator.widgets import main_window as mw
     shown = []
 
-    class Dialog(mw.NamesDialog):
+    class Dialog(mw.SpeakerGenderDialog):
         def exec(self):
-            rows = {self.table.item(r, 0).text(): r
-                    for r in range(self.table.rowCount())}
-            shown.append(list(rows))
+            shown.append({sp: self.table.item(r, 1).text()
+                          for r, sp in enumerate(self._speakers)})
             for jp, en in edits.items():
-                self.table.item(rows[jp], 1).setText(en)
-            code = QDialog.DialogCode
-            return code.Accepted if accept else code.Rejected
-    monkeypatch.setattr(mw, "NamesDialog", Dialog)
+                self.table.item(self._speakers.index(jp), 1).setText(en)
+            return accept
+    monkeypatch.setattr(mw, "SpeakerGenderDialog", Dialog)
     return shown
 
 
@@ -180,7 +177,8 @@ def test_checked_names_reach_the_glossary_and_definitions(win, monkeypatch):
     win.project.glossary["勝"] = "Katsu"           # added while translating
     shown = _dialog(monkeypatch, {"勝": "Masaru", "瑞希": "Mizuki", "声": " "})
     win._check_names()
-    assert shown and "みずき" in shown[0]
+    assert shown[0]["みずき"] == "Mizuki" and shown[0]["勝"] == "Katsu"
+    assert win.project.speaker_genders["みずき"] == "male"      # みずきくん
     for glossary in (win.project.glossary, win.client.glossary):
         assert glossary["勝"] == "Masaru" and glossary["瑞希"] == "Mizuki"
     by_id = {e.id: e for e in win.project.entries}
@@ -254,3 +252,24 @@ def test_wizard_checks_names_before_the_dialogue(win, monkeypatch):
         assert calls == [1]
     finally:
         dispose(wizard)
+
+
+@pytest.mark.parametrize("mode, offered", [("db", []), ("dialogue", [1])])
+def test_speakers_are_offered_after_their_names(win, monkeypatch, mode, offered):
+    calls = []
+    monkeypatch.setattr(win, "_ensure_ollama_ready", lambda: True)
+    monkeypatch.setattr(win, "_offer_speaker_genders_once", lambda: calls.append(1))
+    monkeypatch.setattr(win.engine, "translate_batch", lambda *a, **k: None)
+    assert win._start_batch(mode)
+    assert calls == offered
+
+
+def test_batch_all_goes_on_when_names_are_done(win, monkeypatch):
+    modes = []
+    monkeypatch.setattr(win, "_start_batch",
+                        lambda mode="all": modes.append(mode) or True)
+    win._batch_translate()
+    _translate_names(win)
+    win._batch_all_chained = False
+    win._batch_translate()
+    assert modes == ["db", "all"] and win._batch_all_chained is False

@@ -263,8 +263,9 @@ def test_dialog_lists_speakers_by_line_count_with_prefill(dialog):
     assert dialog._speakers == ["幸来", "守人 私服", "Fortune Teller"]
     assert dialog.get_genders() == {"幸来": "unknown", "守人 私服": "male",
                                     "Fortune Teller": "unknown"}
-    assert "Yukiko" in dialog.table.item(0, 0).text()
-    assert dialog.table.item(0, 2).text().startswith("female")
+    assert [dialog.table.item(r, 1).text() for r in range(3)] == [
+        "Yukiko", "", "Fortune Teller"]
+    assert dialog.table.item(0, 3).text().startswith("female")
 
 
 def test_use_suggestions_only_fills_unknown(dialog):
@@ -327,7 +328,7 @@ def test_offer_lists_frequent_speakers_once(win, monkeypatch):
     from PyQt6.QtWidgets import QMessageBox
     asked = _count_questions(monkeypatch, QMessageBox.StandardButton.No)
     opened = []
-    monkeypatch.setattr(win, "_open_speaker_genders", lambda: opened.append(1))
+    monkeypatch.setattr(win, "_open_speaker_genders", lambda **k: opened.append(1))
     assert win._ensure_actors_ready() is True
     assert win._ensure_actors_ready() is True
     assert len(asked) == 1
@@ -339,7 +340,7 @@ def test_offer_yes_opens_dialog(win, monkeypatch):
     from PyQt6.QtWidgets import QMessageBox
     _count_questions(monkeypatch, QMessageBox.StandardButton.Yes)
     opened = []
-    monkeypatch.setattr(win, "_open_speaker_genders", lambda: opened.append(1))
+    monkeypatch.setattr(win, "_open_speaker_genders", lambda **k: opened.append(1))
     win._ensure_actors_ready()
     assert opened == [1]
 
@@ -376,6 +377,9 @@ def test_open_dialog_saves_choices_and_drops_unknown(win, monkeypatch, tmp_path)
 
         def get_narrators(self):
             return []
+
+        def get_names(self, changed_only=False):
+            return {}
     monkeypatch.setattr(mw, "SpeakerGenderDialog", FakeDialog)
     win._open_speaker_genders()
     assert win.project.speaker_genders == {"Old Name": "male", "幸来": "female"}
@@ -402,3 +406,109 @@ def test_cancelled_dialog_changes_nothing(win, monkeypatch):
 def test_menu_action_enabled_with_project(win):
     win._enable_project_actions()
     assert win.speaker_genders_action.isEnabled()
+
+
+# ── names before genders ───────────────────────────────────────────
+
+def test_what_others_call_someone_is_a_clue():
+    text = "まさるくん！ まさるくんは？ 勝くん。 さくらちゃん、さくらちゃん"
+    assert S.count_calls(["勝", "まさる"], text) == {"male": 3, "female": 0}
+    assert S.suggest_gender("勝", [], S.count_calls(["勝", "まさる"], text))[0] == "male"
+    assert S.suggest_gender("さくら", [], S.count_calls(["さくら"], text))[0] == "female"
+    # Once is not enough, and both ways is no answer
+    assert S.suggest_gender("X", [], {"male": 1})[0] == ""
+    assert S.suggest_gender("X", [], {"male": 9, "female": 9})[0] == ""
+    # A man teased as ちゃん still says 僕 himself
+    assert S.suggest_gender("X", ["僕は"] * 6, {"female": 50})[0] == "male"
+
+
+def test_store_names_respects_reviewed_database_names():
+    p = TranslationProject(entries=[
+        TranslationEntry(id="a", file="Actors.json", field="name", original="勝",
+                         translation="Katsu", status="reviewed"),
+        TranslationEntry(id="b", file="x", field="speaker_name", original="勝"),
+        TranslationEntry(id="c", file="x", field="dialog", original="勝")])
+    changed = S.store_names(p, {"勝": "Masaru", "幸来": ""}, "reviewed")
+    assert [e.id for e in changed] == ["b"]
+    assert [(e.translation, e.status) for e in p.entries] == [
+        ("Katsu", "reviewed"), ("Masaru", "reviewed"), ("", "untranslated")]
+    assert p.glossary == {"勝": "Masaru"}
+
+
+def test_dialog_names_and_guesses(qapp):
+    from translator.widgets.speaker_gender_dialog import SpeakerGenderDialog
+    es = [_e("まさるくん、さくらちゃん", "幸来", eid=f"a{i}") for i in range(3)] \
+        + [_e("うん", "勝", eid="b")]
+    dlg = SpeakerGenderDialog(es, existing={"幸来": "male"},
+                              glossary={"勝": "Masaru", "幸来": "Yukiko"},
+                              names={"まさる": "Masaru"}, guess=True)
+    try:
+        assert dlg._speakers == ["幸来", "勝", "まさる"]
+        # 勝 is never called くん, but まさる (same English) is
+        assert dlg.get_genders() == {"幸来": "male", "勝": "male", "まさる": "male"}
+        assert dlg.get_names(changed_only=True) == {}
+        dlg.table.item(0, 1).setText("  Sachiko \n")
+        dlg.table.item(1, 1).setText("")
+        assert dlg.get_names(changed_only=True) == {"幸来": "Sachiko"}
+        assert dlg.get_names() == {"幸来": "Sachiko", "まさる": "Masaru"}
+        assert [c.findText("まさる") for c in dlg.narrator_combos] == [-1, -1]
+        dlg._show_samples(2)                       # no lines: no crash
+    finally:
+        dispose(dlg)
+
+
+def _names_reply(monkeypatch, win, reply):
+    asked = []
+    monkeypatch.setattr(win.client, "translate_names_batch", lambda items: (
+        asked.append([text for _k, text, _h in items]), reply)[1])
+    return asked
+
+
+def test_names_are_translated_before_the_offer(win, monkeypatch):
+    from PyQt6.QtWidgets import QMessageBox
+    asked = _count_questions(monkeypatch, QMessageBox.StandardButton.Yes)
+    opened = []
+    monkeypatch.setattr(win, "_open_speaker_genders", lambda **k: opened.append(
+        (k, dict(win.client.glossary))))
+    sent = _names_reply(monkeypatch, win, {"name1": "yukiko"})
+    win._ensure_actors_ready()
+    assert sent == [["幸来"]]                      # 店員 has too few lines
+    assert "Yukiko / 幸来 (12 lines)" in asked[0]
+    assert opened[0][0] == {"before_batch": True}
+    assert opened[0][1]["幸来"] == "Yukiko"
+
+
+@pytest.mark.parametrize("reply", [
+    None, {}, {"name1": ""}, {"name1": "幸来"}, {"name1": 5},
+    {"name1": "Here is the translation you asked for, have fun"}])
+def test_bad_name_answers_keep_the_japanese(win, monkeypatch, reply):
+    from PyQt6.QtWidgets import QMessageBox
+    asked = _count_questions(monkeypatch, QMessageBox.StandardButton.No)
+    _names_reply(monkeypatch, win, reply)
+    win._ensure_actors_ready()
+    assert "幸来 (12 lines)" in asked[0] and "幸来" not in win.project.glossary
+
+
+def test_known_names_are_not_asked_again(win, monkeypatch):
+    sent = _names_reply(monkeypatch, win, {})
+    win.project.entries.append(TranslationEntry(
+        id="n", file="x", field="speaker_name", original="幸来",
+        translation="Yukiko", status="reviewed"))
+    win._translate_speaker_names(["幸来", "Bob"])
+    assert sent == [] and win.client.glossary["幸来"] == "Yukiko"
+
+
+def test_picker_saves_an_edited_name(win, monkeypatch):
+    from translator.widgets import main_window as mw
+
+    class Dialog(mw.SpeakerGenderDialog):
+        def exec(self):
+            self.table.item(0, 1).setText("Sachiko")
+            return True
+    monkeypatch.setattr(mw, "SpeakerGenderDialog", Dialog)
+    win.project.entries.append(TranslationEntry(
+        id="n", file="x", field="speaker_name", original="幸来"))
+    win.speaker_genders_action.setEnabled(True)
+    win.speaker_genders_action.trigger()
+    assert win.client.glossary["幸来"] == win.project.glossary["幸来"] == "Sachiko"
+    assert win.project.entries[-1].status == "reviewed"

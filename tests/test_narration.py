@@ -287,6 +287,9 @@ def test_dialog_apply_saves_narrators(win, monkeypatch, tmp_path):
 
         def get_narrators(self):
             return ["守人", "幸来"]
+
+        def get_names(self, changed_only=False):
+            return {}
     monkeypatch.setattr(mw, "SpeakerGenderDialog", FakeDialog)
     win._open_speaker_genders()
     assert win.project.narrators == ["守人", "幸来"]

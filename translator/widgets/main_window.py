@@ -62,11 +62,11 @@ from ..suspects import find_suspects
 from .review_dialog import ReviewDialog
 from .button_redraw_dialog import ButtonRedrawDialog
 from .suspect_dialog import SuspectDialog
-from ..speakers import collect_speakers, lookup_speaker_gender
+from .. import JAPANESE_RE
+from ..speakers import collect_speakers, lookup_speaker_gender, store_names
 from .variant_dialog import VariantDialog
 from .image_panel import ImagePanel
 from .gpu_fit import GpuFitWatcher
-from .names_dialog import NamesDialog, apply_names
 from .gpu_monitor import GPUMonitorPanel
 from .queue_panel import QueuePanel
 from .event_viewer import EventViewerPanel
@@ -697,7 +697,9 @@ class MainWindow(QMainWindow):
             "Set he/she for speakers that aren't actors (name-box speakers) "
             "and whose \"I\" the narration is, with sample lines and "
             "suggestions")
-        self.speaker_genders_action.triggered.connect(self._open_speaker_genders)
+        # triggered(bool) must not land in before_batch
+        self.speaker_genders_action.triggered.connect(
+            lambda: self._open_speaker_genders())
         self.speaker_genders_action.setEnabled(False)
         glossary_menu.addAction(self.speaker_genders_action)
 
@@ -1708,8 +1710,11 @@ class MainWindow(QMainWindow):
         progress.close()
         return actor_translations, translated_title
 
-    def _ensure_actors_ready(self) -> bool:
+    def _ensure_actors_ready(self, offer_speakers: bool = True) -> bool:
         """Run actor pre-translate + gender dialog once before first batch.
+
+        ``offer_speakers`` is False for the names step: the speakers are
+        offered after it, when their names can be read.
 
         Returns True if ready to proceed, False if user cancelled or
         no project is open.
@@ -1723,7 +1728,8 @@ class MainWindow(QMainWindow):
                     return False
             finally:
                 self._busy = False
-        self._offer_speaker_genders_once()
+        if offer_speakers:
+            self._offer_speaker_genders_once()
         # Speaker tags may have just been renamed to English: rebuild the
         # (original, context) -> narrator lookup for this batch.
         self._refresh_narration_pov()
@@ -1731,6 +1737,7 @@ class MainWindow(QMainWindow):
 
     # Speakers with at least this many lines are worth a gender before a batch
     _SPEAKER_OFFER_MIN_LINES = 10
+    _MAX_NAMES_PER_REQUEST = 40
 
     def _speakers_without_gender(self) -> list[tuple[str, int]]:
         """(speaker, lines) for frequent speakers the model gets no gender for."""
@@ -1753,9 +1760,15 @@ class MainWindow(QMainWindow):
             set(collect_speakers(self.project.entries)))[0])
         if not missing and not narr_picks:
             return
+        self._translate_speaker_names([sp for sp, _n in missing] + narr_picks)
+
+        def shown(name):
+            en = self.client.glossary.get(name)
+            return f"{en} / {name}" if en and en != name else name
         parts = []
         if missing:
-            listed = ", ".join(f"{sp} ({n} lines)" for sp, n in missing[:5])
+            listed = ", ".join(f"{shown(sp)} ({n} lines)"
+                               for sp, n in missing[:5])
             more = f" and {len(missing) - 5} more" if len(missing) > 5 else ""
             parts.append(
                 f"These speakers have no gender set: {listed}{more}. Without "
@@ -1764,16 +1777,16 @@ class MainWindow(QMainWindow):
         if narr_picks:
             parts.append(
                 "Narration looks first-person (suggested narrator: "
-                f"{', then '.join(narr_picks)}), but no narrator is set, so "
-                "the model may write it as \"he/she\".")
+                f"{', then '.join(map(shown, narr_picks))}), but no narrator "
+                "is set, so the model may write it as \"he/she\".")
         reply = QMessageBox.question(
             self, "Speakers and Narrator",
-            "\n\n".join(parts) + "\n\nThe dialog shows sample lines and a "
-            "suggestion for each. Set them now?",
+            "\n\n".join(parts) + "\n\nThe dialog shows their names, sample "
+            "lines and a guess for each. Check them now?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
         )
         if reply == QMessageBox.StandardButton.Yes:
-            self._open_speaker_genders()
+            self._open_speaker_genders(before_batch=True)
 
     @staticmethod
     def _add_protagonist_hint(actors_raw: list):
@@ -2410,23 +2423,57 @@ class MainWindow(QMainWindow):
         return len(added)
 
     def _check_names(self):
-        """Names step finished: let the user correct them, then put them in
-        the glossary for the dialogue (engines without a database)."""
-        if not self.handler.db_is_names:
+        """Names step finished (engines without a database): let the user
+        check names and genders together before the dialogue uses them."""
+        if not self.handler.db_is_names or not self._name_step_names():
             return
-        names = [e for e in self.project.entries
-                 if e.file in self.handler.db_files and e.translation
-                 and e.status in ("translated", "reviewed")]
-        if not names:
-            return
-        dlg = NamesDialog(names, self)
-        if dlg.exec() == QDialog.DialogCode.Accepted:
-            for e in apply_names(self.project, dlg.names()):
-                self.trans_table.update_entry(e.id, e.translation, emit=False)
-        dlg.deleteLater()
         self._backfill_db_glossary()
         self._rebuild_glossary()
+        self._speaker_offer_done = True      # this is that offer
+        self._open_speaker_genders(before_batch=True)
         self._autosave()
+        self.file_tree.refresh_stats(self.project)
+
+    def _name_step_names(self) -> dict:
+        """{Japanese: English} of the names step's translated entries."""
+        if not self.handler.db_is_names:
+            return {}
+        return {e.original: e.translation for e in self.project.entries
+                if e.file in self.handler.db_files and e.translation
+                and e.status in ("translated", "reviewed")}
+
+    def _translate_speaker_names(self, names):
+        """Give these speakers an English name, so nobody has to pick a
+        gender for a name they can't read. Failures leave the Japanese."""
+        entries = {e.original: e.translation for e in self.project.entries
+                   if e.field in ("speaker_name", "jname") and e.translation
+                   and e.status in ("translated", "reviewed")}
+        found, todo = {}, []
+        for name in names:
+            if name in self.client.glossary or not JAPANESE_RE.search(name):
+                continue
+            if name in entries:
+                found[name] = entries[name]
+            else:
+                todo.append(name)
+        todo = todo[:self._MAX_NAMES_PER_REQUEST]
+        if todo:
+            items = [(f"name{i}", n, "character name")
+                     for i, n in enumerate(todo, 1)]
+            reply = self._run_blocking(
+                "Speakers", "Translating the speakers' names…",
+                self.client.translate_names_batch, items) or {}
+            for key, name, _hint in items:
+                en = reply.get(key)
+                en = " ".join(en.split()) if isinstance(en, str) else ""
+                # Not a name: untranslated, or a sentence the model made up
+                if en and len(en) <= 40 and not JAPANESE_RE.search(en):
+                    found[name] = self._title_case(en)
+        if not found:
+            return
+        for e in store_names(self.project, found):
+            self.trans_table.update_entry(e.id, e.translation, emit=False)
+        self._rebuild_glossary()
         self.file_tree.refresh_stats(self.project)
 
     def _merge_new_plugin_entries(self) -> int:
@@ -4004,18 +4051,36 @@ class MainWindow(QMainWindow):
             # Cancelled: restore the active engine's model override
             self._apply_engine_settings(self._project_type)
 
-    def _open_speaker_genders(self):
-        """Set genders for [Speaker: X] names that aren't actors."""
+    def _open_speaker_genders(self, before_batch: bool = False):
+        """Set names and genders for [Speaker: X] names that aren't actors.
+
+        ``before_batch``: the guessed genders start filled in, and applying
+        marks the names as checked.
+        """
         if not self.project or not self.project.entries:
             return
+        if not before_batch and not self._busy and not self.engine.is_running:
+            frequent = [sp for sp, n in collect_speakers(
+                            self.project.entries).items()
+                        if n >= self._SPEAKER_OFFER_MIN_LINES
+                        and JAPANESE_RE.search(sp)
+                        and sp not in self.client.glossary]
+            if frequent and self.client.is_available():
+                self._translate_speaker_names(frequent)
         dlg = SpeakerGenderDialog(
             self.project.entries, existing=self.project.speaker_genders,
             actor_names=self.client.actor_names,
             actor_genders=self.client.actor_genders,
             glossary=self.client.glossary,
-            narrators=self._current_narrator_names(), parent=self)
+            narrators=self._current_narrator_names(), parent=self,
+            names=self._name_step_names(), guess=before_batch)
         if not dlg.exec():
             return
+        for e in store_names(self.project,
+                             dlg.get_names(changed_only=not before_batch),
+                             status="reviewed"):
+            self.trans_table.update_entry(e.id, e.translation, emit=False)
+        self._rebuild_glossary()
         # Keep choices for speakers not in the list (renamed contexts etc.);
         # "unknown" means no hint, so it isn't stored.
         merged = dict(self.project.speaker_genders)
@@ -4974,6 +5039,10 @@ class MainWindow(QMainWindow):
         """Batch All: DB first → auto-glossary → dialogue second."""
         if not self._check_engine_idle():
             return
+        if not any(e.status == "untranslated" and e.file in self.handler.db_files
+                   for e in self.project.entries):
+            self._start_batch(mode="all")    # first stage is done already
+            return
         self._batch_all_chained = True
         if not self._start_batch(mode="db"):
             self._batch_all_chained = False
@@ -5240,7 +5309,8 @@ class MainWindow(QMainWindow):
             return False
 
         # First batch: run actor pre-translate + gender dialog
-        if not self._ensure_actors_ready():
+        names_first = mode == "db" and self.handler.db_is_names
+        if not self._ensure_actors_ready(offer_speakers=not names_first):
             return False
 
         self._current_batch_mode = mode

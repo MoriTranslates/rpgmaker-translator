@@ -12,6 +12,8 @@ Pure functions, no Qt:
 - lookup_speaker_gender: gender for a speaker from the project map, matching
   the name as written, its glossary English/Japanese, or its base name.
 - clean_speaker_genders: a loaded map with bad keys/values dropped.
+- count_calls: how often others say Xくん / Xちゃん.
+- store_names: put checked English names into a project.
 """
 
 from __future__ import annotations
@@ -137,12 +139,23 @@ def _count(texts, needles) -> int:
     return sum(t.count(n) for t in texts for n in needles)
 
 
-def suggest_gender(speaker: str, lines) -> tuple[str, list[str]]:
+def count_calls(names, text: str) -> dict[str, int]:
+    """How often the dialogue says ``name``くん/君 (male) or ちゃん (female).
+
+    ``names`` are spellings of one character (勝 and まさる).
+    """
+    return {"male": _count((text,), [n + s for n in names for s in ("くん", "君")]),
+            "female": _count((text,), [n + "ちゃん" for n in names])}
+
+
+def suggest_gender(speaker: str, lines,
+                   called: dict | None = None) -> tuple[str, list[str]]:
     """("female"/"male"/"", reasons) for a speaker, from their Japanese lines.
 
     ``lines`` are the speaker's original texts. The result is a suggestion
     for the user to confirm: an empty gender means the cues are too weak or
     point both ways. Reasons are short, human-readable ("uses 僕 ×12").
+    ``called`` is count_calls() for this speaker.
     """
     texts = [t for t in lines if isinstance(t, str)]
     score = {"female": 0, "male": 0}
@@ -192,6 +205,14 @@ def suggest_gender(speaker: str, lines) -> tuple[str, list[str]]:
     n = sum(len(_MALE_ENDINGS_RE.findall(t)) for t in texts)
     add("male", n, f"masculine endings (ぜ/ぞ) ×{n}")
 
+    # Once can be a joke or a mistake; more is how people address them. It
+    # counts like a role word, however often it is said: what the speaker
+    # calls themselves can still outweigh it.
+    for g, suffix in (("male", "くん"), ("female", "ちゃん")):
+        n = (called or {}).get(g, 0)
+        if n >= 2:
+            add(g, 1, f"called {suffix} ×{n}", weight=3)
+
     f, m = score["female"], score["male"]
     if f - m >= _MIN_LEAD and f >= 2 * m:
         return "female", reasons["female"]
@@ -226,6 +247,35 @@ def sample_lines(entries, limit: int = 8) -> list:
         return good
     step = len(good) / limit
     return [good[int(i * step)] for i in range(limit)]
+
+
+# Entries that hold nothing but a name
+_NAME_ONLY_FIELDS = ("speaker_name", "jname")
+_NAME_FIELDS = _NAME_ONLY_FIELDS + ("name", "nickname")
+
+
+def store_names(project, names: dict, status: str = "translated") -> list:
+    """Put {Japanese name: English} into the glossary and the name entries.
+
+    ``status`` is "reviewed" for names the user checked, so no later bulk
+    pass rewrites them. Database names the user already reviewed are kept.
+    Returns the entries that changed.
+    """
+    changed = []
+    for e in project.entries:
+        en = names.get(e.original)
+        if not en or e.field not in _NAME_FIELDS:
+            continue
+        name_only = e.field in _NAME_ONLY_FIELDS
+        if e.status == "reviewed" and not (name_only and status == "reviewed"):
+            continue
+        if e.translation != en or (name_only and e.status != status):
+            e.translation, e.status = en, status
+            changed.append(e)
+    for jp, en in names.items():
+        if en and en != jp:
+            project.glossary[jp] = en
+    return changed
 
 
 def prefill_speaker_genders(speakers, actor_names: dict, actor_genders: dict,
